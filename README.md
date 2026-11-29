@@ -9,7 +9,7 @@ cd /home/agi/wholebody
 bash launcher/real/start_tracelab.sh
 ```
 
-说明：[wholebody/docs/guides/visualize-with-tracelab.md](../wholebody/docs/guides/visualize-with-tracelab.md) · 代码：[wholebody/external_services/tracelab](../wholebody/external_services/tracelab)。
+使用文档与代码见 [Wholebody TraceLab](../wholebody/docs/user/collect/tracelab.md) · [工具目录](../wholebody/tools/tracelab)。
 
 本仓库保留：
 

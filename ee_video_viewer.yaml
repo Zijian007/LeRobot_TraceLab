@@ -39,5 +39,5 @@ profiles:
     lr_xyz_direction: [1, 1, 1, 1, 1, 1]
 
   # G2 / Wholebody keys are not maintained here.
-  # Use: python -m wholebody.external_services.tracelab
+  # Use: python -m wholebody.tools.tracelab.server
   # SSOT: wholebody/shared/episode_keys.py → DISK
