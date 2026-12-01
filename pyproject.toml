@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lerobot-tracelab"
+version = "0.1.0"
+description = "Offline LeRobot v2.1 trajectory, local coordinate frame, and multi-camera viewer"
+requires-python = ">=3.10"
+dependencies = [
+    "fastapi",
+    "numpy",
+    "plotly",
+    "pyarrow",
+    "pydantic>=2",
+    "pyyaml",
+    "uvicorn",
+]
+
+[project.optional-dependencies]
+g2 = ["g2-policy-protocol"]
+dev = ["pytest", "ruff==0.17.3"]
+
+[project.scripts]
+tracelab = "lerobot_tracelab.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lerobot_tracelab = ["static/*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+required-version = "==0.17.3"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP006", "UP007", "UP035", "UP045"]

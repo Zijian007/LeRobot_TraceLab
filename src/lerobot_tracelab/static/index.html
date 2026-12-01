@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>LeRobot TraceLab</title>
+    <link rel="icon" href="data:,">
+    <script src="assets/plotly.min.js" defer></script>
+    <script src="assets/viewer-core.js?v=wholebody-9" defer></script>
+    <link rel="stylesheet" href="assets/viewer.css?v=wholebody-8">
+</head>
+
+<body>
+    <header><b>LeRobot TraceLab</b><label for="profile">类别</label><select id="profile" aria-label="机器人类别" disabled></select><label for="pose-source" id="pose-source-label">轨迹</label><select id="pose-source" aria-label="轨迹来源（state / action）" disabled><option value="state">State</option><option value="action">Action</option><option value="both">Both</option></select><b>数据集目录</b><input id="path"
+            placeholder="/path/to/lerobot_v21" aria-label="数据集总目录"><button type="button" id="pick-scene" class="secondary" disabled onclick="openScenePicker()">选场景</button><label>Episode</label><span class="episode-stepper"><input id="episode-index" type="number" min="0" step="1" value="0" aria-label="episode 序号"><span class="episode-arrows" role="group" aria-label="切换 Episode"><button type="button" id="episode-up" class="episode-arrow" title="下一集（序号 +1）" disabled onclick="stepEpisode(1)">▲</button><button type="button" id="episode-down" class="episode-arrow" title="上一集（序号 −1）" disabled onclick="stepEpisode(-1)">▼</button></span></span><button type="button" id="pick-episode" class="secondary" disabled onclick="openEpisodePicker()">选 Episode</button><button
+            id="load-button" disabled onclick="loadEpisode()">加载</button><button type="button" id="delete-episode" class="danger" disabled onclick="openDeleteConfirm()">删除</button><button id="edit-custom-config" hidden onclick="toggleConfig()">编辑配置</button><span id="status" role="status" aria-live="polite"></span></header>
+    <div id="scene-overview" class="scene-overview" hidden>
+        <span class="task-label">场景</span>
+        <div class="scene-overview-body">
+            <span id="scene-overview-title" class="scene-overview-title"></span>
+            <span id="scene-overview-stats" class="scene-overview-stats"></span>
+            <span id="scene-overview-tasks" class="scene-overview-tasks" hidden></span>
+        </div>
+    </div>
+    <div id="task-bar" class="task-bar" hidden><span class="task-label">Task</span><span id="task-prompt" class="task-prompt"></span></div>
+    <dialog id="scene-box" class="scene-box">
+        <div class="scene-box-head"><b>选择场景</b><button type="button" class="secondary" onclick="$('scene-box').close()">关闭</button></div>
+        <p class="scene-box-hint">扫描 <code>recorded/{vr,gello,sim}/&lt;scene&gt;/lerobot_v21</code>。点一项填入数据集目录。</p>
+        <div id="scene-list" class="scene-list" role="listbox" aria-label="已导出场景"></div>
+        <p id="scene-empty" class="scene-empty" hidden>还没有导出的 v2.1 数据集。先采数并导出后再刷新列表。</p>
+    </dialog>
+    <dialog id="episode-box" class="scene-box">
+        <div class="scene-box-head"><b>选择 Episode</b><button type="button" class="secondary" onclick="$('episode-box').close()">关闭</button></div>
+        <p id="episode-box-hint" class="scene-box-hint">来自当前数据集的 <code>meta/episodes.jsonl</code>。</p>
+        <div id="episode-overview" class="scene-overview scene-overview-inline" hidden></div>
+        <div id="episode-list" class="scene-list" role="listbox" aria-label="Episode 列表"></div>
+        <p id="episode-empty" class="scene-empty" hidden>这个数据集还没有 episode。</p>
+    </dialog>
+    <dialog id="delete-box" class="scene-box">
+        <div class="scene-box-head"><b>硬删 Episode</b><button type="button" class="secondary" onclick="$('delete-box').close()">取消</button></div>
+        <p class="scene-box-hint">将永久删除 parquet / 三路视频 / meta 行，并重编号后续集。不改 raw，也不改 task 文案。请先停掉 LeRobot watcher。</p>
+        <p id="delete-summary" class="delete-summary"></p>
+        <div class="delete-actions">
+            <button type="button" class="danger" id="delete-confirm" onclick="confirmDeleteEpisode()">确认删除</button>
+            <button type="button" class="secondary" onclick="$('delete-box').close()">取消</button>
+        </div>
+        <p id="delete-status" class="scene-empty" role="status"></p>
+    </dialog>
+    <dialog id="config-box" class="config-box"><b>自定义类别配置</b><p style="font-size:12px;color:#62584f">配置只存在当前浏览器，不会改导出契约 / YAML。数组必须填写 6 个数字，前 3 个是左臂 XYZ，后 3 个是右臂 XYZ。</p><table style="width:100%;font-size:12px;margin:10px 0 14px;border-collapse:collapse"><tr><th style="text-align:left">参数</th><th style="text-align:left">填写说明</th></tr><tr><td>video_key</td><td>主相机（时钟源），例如 observation.images.head_color</td></tr><tr><td>video_keys</td><td>可选多路，逗号分隔；第一路应与 video_key 一致</td></tr><tr><td>arms_key</td><td>Parquet 中的位置或状态字段名称</td></tr><tr><td>lr_xyz_indices</td><td>6 个索引，例如 0,1,2,10,11,12</td></tr><tr><td>lr_xyz_direction</td><td>6 个方向系数，只能填写 1 或 -1</td></tr></table><div class="config-grid">
+        <label for="cfg-video">video_key</label><input id="cfg-video"><label for="cfg-arms">arms_key</label><input id="cfg-arms">
+        <label for="cfg-videos">video_keys<br>（可选）</label><input id="cfg-videos" placeholder="observation.images.head_color 等完整键名，逗号分隔" style="grid-column:2/-1">
+        <label for="cfg-indices">lr_xyz_indices</label><input id="cfg-indices" placeholder="0,1,2,10,11,12"><label for="cfg-direction">lr_xyz_direction</label><input id="cfg-direction" placeholder="1,1,1,1,1,1">
+        <label for="cfg-offset">位置偏移<br>（可选，米）</label><input id="cfg-offset" placeholder="留空为 0；左 XYZ、右 XYZ">
+        <label for="cfg-grip-offset">夹爪局部偏移<br>（可选，米）</label><input id="cfg-grip-offset" placeholder="留空显示原 EE；左 XYZ、右 XYZ">
+        <p style="grid-column:1/-1">位置偏移在方向变换后相加。夹爪局部偏移随姿态旋转。G2 默认映射来自导出契约，无需改这里。</p>
+        <span></span><button type="button" onclick="saveProfileConfig()">保存配置</button><button type="button" onclick="$('config-box').close()">取消</button><span id="config-status" role="status"></span>
+    </div></dialog>
+    <main class="layout">
+        <section class="panel">
+            <div class="plot-toolbar">
+                <b>法兰</b>
+                <div class="plot-readout"><span class="readout-title left-label">左臂</span><span id="left-x">—</span><span id="left-y">—</span><span id="left-z">—</span><span id="left-v">—</span><span class="readout-title">右臂</span><span id="right-x">—</span><span id="right-y">—</span><span id="right-z">—</span><span id="right-v">—</span></div>
+                <button data-arm="left" disabled>左臂</button><button data-arm="right" disabled>右臂</button><button data-arm="both" disabled>同时</button>
+                <button id="local-frames" class="active" aria-pressed="true" disabled title="当前帧法兰坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm">法兰坐标轴</button>
+                <span class="toolbar-sep" aria-hidden="true"></span>
+                <button data-camera="home" disabled title="复位视角 (R / 1)">复位</button>
+                <button data-camera="top" disabled title="俯视 XY (2)">俯视</button>
+                <button data-camera="front" disabled title="正视 (3)">正视</button>
+                <button data-camera="side" disabled title="侧视 (4)">侧视</button>
+                <span class="toolbar-sep" aria-hidden="true"></span>
+                <button data-dragmode="turntable" class="active" disabled title="转盘：保持 Z 向上">转盘</button>
+                <button data-dragmode="orbit" disabled title="自由轨道旋转">轨道</button>
+                <span class="camera-hint" title="左键旋转 · 右键平移 · 滚轮缩放 · 双击复位">左键转 · 右键移 · 滚轮缩放</span>
+            </div>
+            <div id="plot"></div>
+        </section>
+        <div id="column-resizer" class="column-resizer" role="separator" tabindex="0" aria-label="调整轨迹与视频宽度" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="62" title="拖动调整轨迹与视频宽度"></div>
+        <section class="panel video-panel">
+            <div id="video-grid" class="video-grid" data-count="1">
+                <div class="video-cell video-cell-primary">
+                    <span class="video-label" id="video-label-primary">camera</span>
+                    <video id="video" controls preload="metadata"></video>
+                </div>
+                <div id="video-secondary" class="video-secondary"></div>
+            </div>
+            <div id="row-resizer" class="row-resizer" role="separator" aria-label="调整视频与速度图高度" aria-orientation="horizontal" aria-valuemin="20" aria-valuemax="80" aria-valuenow="50" tabindex="0" title="上下拖动调整高度；双击恢复"></div>
+            <div class="side-charts">
+                <div class="arm-charts">
+                    <div id="speed-chart-right"></div>
+                    <div id="grip-chart-right"></div>
+                </div>
+                <div class="arm-charts">
+                    <div id="speed-chart-left"></div>
+                    <div id="grip-chart-left"></div>
+                </div>
+            </div>
+        </section>
+    </main>
+    <section class="timeline-bar">
+        <div class="timeline-row"><div class="timeline-meta"><span id="frame" class="timeline-pill">0 / —</span><span id="time" class="timeline-pill">0.000 s</span><span id="fps" class="timeline-pill">—</span></div>
+            <div id="timeline-track" class="timeline-track"><input id="scrub" aria-label="播放帧" type="range" min="0" max="1" step="1"
+                    value="0"></div>
+            <div class="speed-control"><span>速度</span><select id="rateSelect" aria-label="播放倍速">
+                    <option value=".5">0.5×</option>
+                    <option value=".75">0.75×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="1.25">1.25×</option>
+                    <option value="1.5">1.5×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                </select></div>
+        </div>
+    </section>
+    <script>
+const $ = id => document.getElementById(id);
+let viewer;
+function message(text, error=false) { $('status').textContent=text; $('status').className=error?'error':''; }
+function toggleConfig() { $('config-status').textContent = ''; $('config-box').showModal(); loadProfileConfig('__custom__'); }
+async function loadProfileConfig() {
+    const name = arguments[0] || $('profile').value; if (!name) return;
+    if (name === '__custom__') { try { const saved = localStorage.getItem('ee-viewer-custom-config'); if (!saved) return loadProfileConfig($('profile').dataset.customSource || $('profile').options[0].value); const c = JSON.parse(saved); $('cfg-video').value=c.video_key||''; $('cfg-arms').value=c.arms_key||''; $('cfg-videos').value=Array.isArray(c.video_keys)?c.video_keys.join(','):(c.video_keys||''); $('cfg-indices').value=(c.lr_xyz_indices||[]).join(','); $('cfg-direction').value=(c.lr_xyz_direction||[]).join(','); $('cfg-offset').value=(c.lr_xyz_offset||[]).join(','); $('cfg-grip-offset').value=(c.lr_grip_offset||[]).join(','); } catch {} return; }
+    try { const r = await fetch(`api/profile-config?${new URLSearchParams({ profile: name })}`, { cache: 'no-store' }); const c = await r.json(); if (!r.ok) throw new Error(c.detail || '配置读取失败');
+        $('cfg-video').value = c.video_key; $('cfg-arms').value = c.arms_key; $('cfg-videos').value = (c.video_keys || []).join(','); $('cfg-indices').value = c.lr_xyz_indices.join(','); $('cfg-direction').value = c.lr_xyz_direction.join(','); $('config-status').textContent = '';
+        $('cfg-offset').value = (c.lr_xyz_offset || []).join(','); $('cfg-grip-offset').value = (c.lr_grip_offset || []).join(',');
+    } catch (e) { $('config-status').textContent = e.message; }
+}
+async function saveProfileConfig() {
+    const name = $('profile').value, parse = id => $(id).value.split(',').map(v => v.trim() ? Number(v.trim()) : NaN);
+    const payload = { video_key: $('cfg-video').value.trim(), arms_key: $('cfg-arms').value.trim(), lr_xyz_indices: parse('cfg-indices'), lr_xyz_direction: parse('cfg-direction') };
+    const keys = $('cfg-videos').value.split(',').map(v => v.trim()).filter(Boolean);
+    if (keys.length) payload.video_keys = keys;
+    payload.lr_xyz_offset = $('cfg-offset').value.trim() ? parse('cfg-offset') : [0,0,0,0,0,0];
+    payload.lr_grip_offset = $('cfg-grip-offset').value.trim() ? parse('cfg-grip-offset') : [0,0,0,0,0,0];
+    if ([payload.lr_xyz_offset, payload.lr_grip_offset].some(v => v.length !== 6 || v.some(x => !Number.isFinite(x)))) { $('config-status').textContent = '偏移必须是 6 个有限数字，或留空'; return; }
+    try { if (name === '__custom__') { localStorage.setItem('ee-viewer-custom-config', JSON.stringify(payload)); $('config-box').close(); message('自定义配置已保存，请点击加载'); return; } $('config-status').textContent = 'Wholebody 映射来自导出契约，不能在此保存'; } catch (e) { $('config-status').textContent = e.message; }
+}
+
+function syncPoseSourceVisibility() {
+    const wholebody = $('profile').value === 'Wholebody';
+    $('pose-source').disabled = !wholebody;
+    $('pose-source-label').hidden = !wholebody;
+    $('pose-source').hidden = !wholebody;
+}
+
+async function initProfiles() {
+    const response = await fetch('api/profiles', { cache: 'no-store' });
+    const config = await response.json();
+    if (!response.ok) throw new Error(typeof config.detail === 'string' ? config.detail : '类别配置加载失败');
+    $('profile').replaceChildren(...config.profiles.map(p => new Option(p.label, p.id)), new Option('自定义', '__custom__'));
+    let saved; try { saved = localStorage.getItem('ee-viewer-profile'); } catch {}
+    $('profile').value = config.profiles.some(p => p.id === saved) ? saved : config.default_profile;
+    const sources = config.pose_sources || [
+        { id: 'state', label: 'State' }, { id: 'action', label: 'Action' }, { id: 'both', label: 'Both' },
+    ];
+    $('pose-source').replaceChildren(...sources.map(s => new Option(s.label, s.id)));
+    let savedPose; try { savedPose = localStorage.getItem('ee-viewer-pose-source'); } catch {}
+    const defaultPose = config.default_pose_source || 'state';
+    $('pose-source').value = sources.some(s => s.id === savedPose) ? savedPose : defaultPose;
+    syncPoseSourceVisibility();
+    $('profile').disabled = false; $('load-button').disabled = false; $('pick-scene').disabled = false; $('pick-episode').disabled = false;
+    $('episode-up').disabled = false; $('episode-down').disabled = false; $('delete-episode').disabled = false;
+    if (!$('path').value && config.default_dataset_path) $('path').placeholder = config.default_dataset_path;
+}
+
+function sceneNameFromPath(path) {
+    const parts = String(path || '').replace(/\\/g, '/').split('/').filter(Boolean);
+    const idx = parts.lastIndexOf('lerobot_v21');
+    if (idx >= 2) return `${parts[idx - 2]} / ${parts[idx - 1]}`;
+    return path || '';
+}
+
+function formatDuration(seconds) {
+    if (seconds == null || !Number.isFinite(Number(seconds))) return null;
+    const total = Math.max(0, Math.round(Number(seconds)));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h) return `${h} h ${String(m).padStart(2, '0')} min ${String(s).padStart(2, '0')} s`;
+    if (m) return `${m} min ${String(s).padStart(2, '0')} s`;
+    return `${s} s`;
+}
+
+function formatTaskLine(task) {
+    const count = `${task.episodes ?? 0} 集`;
+    const text = typeof task.task === 'string' ? task.task.trim() : '';
+    const id = task.task_id ? `题 ${task.task_id}` : '';
+    if (id && text) return `${id}  ${text} · ${count}`;
+    if (id) return `${id} · ${count}`;
+    if (text) return `${text} · ${count}`;
+    return `无题面 · ${count}`;
+}
+
+function formatOverview(overview) {
+    if (!overview) return { stats: '', tasks: [] };
+    const bits = [`${overview.episodes ?? 0} 集`];
+    const outcomes = overview.outcomes || {};
+    const durations = overview.outcome_duration_s || {};
+    const order = ['success', 'failure', 'unfinished'];
+    const seen = new Set();
+    for (const key of [...order, ...Object.keys(outcomes)]) {
+        if (seen.has(key) || outcomes[key] == null) continue;
+        seen.add(key);
+        const duration = formatDuration(durations[key]);
+        bits.push(duration ? `${key} ${outcomes[key]}（${duration}）` : `${key} ${outcomes[key]}`);
+    }
+    if (overview.unlabeled) bits.push(`无 outcome ${overview.unlabeled}`);
+    if (overview.total_frames != null) bits.push(`${Number(overview.total_frames).toLocaleString()} 帧`);
+    const duration = formatDuration(overview.duration_s);
+    if (duration) bits.push(duration);
+    if (overview.fps) bits.push(`${overview.fps} Hz`);
+    if (overview.missing_length) bits.push(`${overview.missing_length} 集缺帧数`);
+    return { stats: bits.join(' · '), tasks: (overview.tasks || []).map(formatTaskLine) };
+}
+
+async function refreshOverview(path) {
+    if (!path) { applyOverview('', null); return; }
+    try {
+        const response = await fetch(`api/episodes?${new URLSearchParams({ dataset_path: path })}`, { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error();
+        applyOverview(data.dataset_path || path, data.overview);
+    } catch {
+        applyOverview('', null);
+    }
+}
+
+function applyOverview(path, overview) {
+    const bar = $('scene-overview'), title = $('scene-overview-title');
+    const stats = $('scene-overview-stats'), tasks = $('scene-overview-tasks');
+    const dialog = $('episode-overview');
+    if (!overview) {
+        if (bar) bar.hidden = true;
+        if (dialog) { dialog.hidden = true; dialog.replaceChildren(); }
+        return;
+    }
+    const text = formatOverview(overview);
+    if (title) title.textContent = sceneNameFromPath(path);
+    if (stats) stats.textContent = text.stats;
+    fillTaskLines(tasks, text.tasks);
+    if (bar) bar.hidden = false;
+    if (dialog) {
+        dialog.hidden = false;
+        dialog.replaceChildren();
+        const line = document.createElement('span');
+        line.className = 'scene-overview-title';
+        line.textContent = text.stats;
+        dialog.append(line);
+        if (text.tasks.length) {
+            const extra = document.createElement('span');
+            extra.className = 'scene-overview-tasks';
+            fillTaskLines(extra, text.tasks);
+            dialog.append(extra);
+        }
+    }
+}
+
+function fillTaskLines(host, lines) {
+    if (!host) return;
+    host.replaceChildren();
+    if (!lines.length) { host.hidden = true; return; }
+    host.hidden = false;
+    for (const line of lines) {
+        const item = document.createElement('span');
+        item.className = 'scene-overview-task';
+        item.textContent = line;
+        host.append(item);
+    }
+}
+
+function selectScene(path) {
+    $('path').value = path;
+    try { localStorage.setItem('ee-viewer-dataset-path', path); } catch {}
+    $('scene-box').close();
+    $('episode-index').value = '0';
+    message(`已选场景：${path}`);
+    openEpisodePicker();
+}
+
+function selectEpisode(index) {
+    $('episode-index').value = String(index);
+    try { localStorage.setItem('ee-viewer-episode-index', String(index)); } catch {}
+    $('episode-box').close();
+    loadEpisode();
+}
+
+function stepEpisode(delta) {
+    const current = Number($('episode-index').value);
+    const next = (Number.isInteger(current) ? current : 0) + delta;
+    if (next < 0) { message('已经是第 0 集', true); return; }
+    $('episode-index').value = String(next);
+    try { localStorage.setItem('ee-viewer-episode-index', String(next)); } catch {}
+    loadEpisode();
+}
+
+async function openScenePicker() {
+    const list = $('scene-list'), empty = $('scene-empty');
+    list.replaceChildren();
+    empty.hidden = true;
+    empty.textContent = '还没有导出的 v2.1 数据集。先采数并导出后再刷新列表。';
+    $('scene-box').showModal();
+    try {
+        const response = await fetch('api/scenes', { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '场景列表加载失败');
+        const scenes = data.scenes || [];
+        if (!scenes.length) { empty.hidden = false; return; }
+        const current = $('path').value.trim();
+        for (const scene of scenes) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'scene-item' + (scene.path === current ? ' active' : '');
+            button.setAttribute('role', 'option');
+            button.setAttribute('aria-selected', scene.path === current ? 'true' : 'false');
+            const title = document.createElement('span');
+            title.className = 'scene-item-title';
+            title.textContent = scene.label || `${scene.channel} / ${scene.scene}`;
+            const meta = document.createElement('span');
+            meta.className = 'scene-item-meta';
+            meta.textContent = `${scene.episodes ?? 0} 集 · ${scene.path}`;
+            button.append(title, meta);
+            button.addEventListener('click', () => selectScene(scene.path));
+            list.append(button);
+        }
+    } catch (error) {
+        empty.hidden = false;
+        empty.textContent = error.message || '场景列表加载失败';
+    }
+}
+
+async function openEpisodePicker() {
+    const path = $('path').value.trim();
+    const list = $('episode-list'), empty = $('episode-empty'), hint = $('episode-box-hint');
+    list.replaceChildren();
+    empty.hidden = true;
+    empty.textContent = '这个数据集还没有 episode。';
+    if (!path) {
+        applyOverview('', null);
+        empty.hidden = false;
+        empty.textContent = '请先填写或选择数据集目录。';
+        hint.textContent = '需要先有数据集路径。';
+        $('episode-box').showModal();
+        return;
+    }
+    hint.textContent = path;
+    $('episode-box').showModal();
+    try {
+        const response = await fetch(`api/episodes?${new URLSearchParams({ dataset_path: path })}`, { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Episode 列表加载失败');
+        const episodes = data.episodes || [];
+        applyOverview(data.dataset_path || path, data.overview);
+        if (!episodes.length) { empty.hidden = false; return; }
+        const current = Number($('episode-index').value);
+        for (const ep of episodes) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'scene-item' + (ep.episode_index === current ? ' active' : '');
+            button.setAttribute('role', 'option');
+            button.setAttribute('aria-selected', ep.episode_index === current ? 'true' : 'false');
+            const title = document.createElement('span');
+            title.className = 'scene-item-title';
+            const bits = [`#${ep.episode_index}`];
+            if (ep.outcome) bits.push(ep.outcome);
+            if (ep.task_id) bits.push(`题 ${ep.task_id}`);
+            if (ep.length != null) bits.push(`${ep.length} 帧`);
+            title.textContent = bits.join(' · ');
+            const meta = document.createElement('span');
+            meta.className = 'scene-item-meta';
+            meta.textContent = [ep.task, ep.source_episode].filter(Boolean).join(' · ') || '（无 task 文案）';
+            button.append(title, meta);
+            button.addEventListener('click', () => selectEpisode(ep.episode_index));
+            list.append(button);
+        }
+    } catch (error) {
+        applyOverview('', null);
+        empty.hidden = false;
+        empty.textContent = error.message || 'Episode 列表加载失败';
+    }
+}
+
+async function loadEpisode() {
+    const path = $('path').value.trim(), episodeIndex = Number($('episode-index').value), profile = $('profile').value;
+    if (!profile || !path || !Number.isInteger(episodeIndex) || episodeIndex < 0) { message('请选择类别、数据集目录和有效 Episode', true); return; }
+    refreshOverview(path);
+    await viewer.load(async signal => {
+        const query = { dataset_path: path, episode_index: String(episodeIndex), profile };
+        if (profile === 'Wholebody') query.pose_source = $('pose-source').value || 'state';
+        if (profile === '__custom__') {
+            const saved = JSON.parse(localStorage.getItem('ee-viewer-custom-config') || '{}');
+            query.config_json = JSON.stringify(Object.fromEntries(['video_key', 'video_keys', 'arms_key', 'lr_xyz_indices', 'lr_xyz_direction', 'lr_xyz_offset', 'lr_grip_offset'].filter(k => k in saved).map(k => [k, saved[k]])));
+        }
+        const response = await fetch(`api/episode?${new URLSearchParams(query)}`, { signal });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '加载失败，请检查文件路径');
+        try {
+            localStorage.setItem('ee-viewer-dataset-path', path);
+            localStorage.setItem('ee-viewer-episode-index', String(episodeIndex));
+            localStorage.setItem('ee-viewer-profile', data.profile);
+            if (data.pose_source) localStorage.setItem('ee-viewer-pose-source', data.pose_source);
+        } catch {}
+        return data;
+    });
+}
+
+async function openDeleteConfirm() {
+    const path = $('path').value.trim(), episodeIndex = Number($('episode-index').value);
+    const summary = $('delete-summary'), status = $('delete-status'), confirm = $('delete-confirm');
+    status.textContent = '';
+    confirm.disabled = true;
+    if (!path || !Number.isInteger(episodeIndex) || episodeIndex < 0) {
+        summary.textContent = '请先填写数据集目录和有效 Episode 序号。';
+        $('delete-box').showModal();
+        return;
+    }
+    summary.textContent = `加载 #${episodeIndex} 的 meta…`;
+    $('delete-box').showModal();
+    try {
+        const response = await fetch(`api/episodes?${new URLSearchParams({ dataset_path: path })}`, { cache: 'no-store' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '无法读取 episode 列表');
+        const ep = (data.episodes || []).find(row => row.episode_index === episodeIndex);
+        if (!ep) throw new Error(`找不到 episode_index=${episodeIndex}`);
+        const bits = [`#${ep.episode_index}`];
+        if (ep.length != null) bits.push(`${ep.length} 帧`);
+        if (ep.outcome) bits.push(ep.outcome);
+        if (ep.source_episode) bits.push(ep.source_episode);
+        summary.textContent = `将硬删 ${bits.join(' · ')}，后续集序号全部 −1。`;
+        confirm.disabled = false;
+    } catch (error) {
+        summary.textContent = error.message || '无法准备删除';
+    }
+}
+
+async function confirmDeleteEpisode() {
+    const path = $('path').value.trim(), episodeIndex = Number($('episode-index').value);
+    const status = $('delete-status'), confirm = $('delete-confirm');
+    if (!path || !Number.isInteger(episodeIndex) || episodeIndex < 0) return;
+    confirm.disabled = true;
+    status.textContent = '删除中…';
+    try {
+        const response = await fetch(`api/episode?${new URLSearchParams({ dataset_path: path, episode_index: String(episodeIndex) })}`, { method: 'DELETE' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '删除失败');
+        $('delete-box').close();
+        const remaining = Number(data.remaining) || 0;
+        message(`已删 #${episodeIndex}（移除 ${data.frames_removed ?? '?'} 帧），剩余 ${remaining} 集`);
+        await refreshOverview(path);
+        if (remaining <= 0) {
+            $('episode-index').value = '0';
+            try { localStorage.setItem('ee-viewer-episode-index', '0'); } catch {}
+            return;
+        }
+        const next = Math.min(episodeIndex, remaining - 1);
+        $('episode-index').value = String(next);
+        try { localStorage.setItem('ee-viewer-episode-index', String(next)); } catch {}
+        await loadEpisode();
+    } catch (error) {
+        status.textContent = error.message || '删除失败';
+        confirm.disabled = false;
+    }
+}
+document.addEventListener('DOMContentLoaded', async () => {
+    viewer = createTrajectoryViewer();
+    $('path').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) loadEpisode(); });
+    $('episode-index').addEventListener('keydown', e => { if (e.key === 'Enter') loadEpisode(); });
+    try { $('path').value = localStorage.getItem('ee-viewer-dataset-path') || ''; $('episode-index').value = localStorage.getItem('ee-viewer-episode-index') || '0'; } catch {}
+    try { await initProfiles(); } catch (error) { message(error.message, true); return; }
+    $('profile').dataset.customSource = $('profile').value;
+    $('profile').addEventListener('change', () => {
+        const custom = $('profile').value === '__custom__';
+        $('edit-custom-config').hidden = !custom;
+        syncPoseSourceVisibility();
+        if (custom) toggleConfig();
+        else $('profile').dataset.customSource = $('profile').value;
+    });
+    $('pose-source').addEventListener('change', () => {
+        try { localStorage.setItem('ee-viewer-pose-source', $('pose-source').value); } catch {}
+        if ($('path').value) loadEpisode();
+    });
+    if ($('path').value) loadEpisode();
+});
+    </script>
+</body>
+</html>

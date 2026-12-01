@@ -1,0 +1,127 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const listeners = new WeakMap();
+function element(id = '', dataset = {}) {
+    const events = new Map();
+    const el = {
+        id, dataset, style: { setProperty() {} }, value: id === 'rateSelect' ? '1' : '0',
+        classList: { toggle() {} }, paused: true, currentTime: 0,
+        setAttribute(name, value) { this[name] = value; }, removeAttribute() {},
+        pause() { this.paused = true; }, load() {}, replaceChildren() {}, append() {},
+        addEventListener(name, fn) { events.set(name, fn); }, on(name, fn) { events.set(name, fn); },
+        removeAllListeners() {}, removeListener() {},
+        getBoundingClientRect() { return { width: 500, height: 300 }; },
+    };
+    listeners.set(el, events);
+    return el;
+}
+const elements = new Map();
+const get = id => {
+    if (!elements.has(id)) elements.set(id, element(id));
+    return elements.get(id);
+};
+const armButtons = ['left', 'right', 'both'].map(arm => element('', { arm }));
+const root = path.join(__dirname, '../src/lerobot_tracelab/static');
+const context = vm.createContext({
+    window: { addEventListener() {} },
+    document: {
+        getElementById: get,
+        querySelector: selector => selector === 'dialog[open]' ? null : get(selector),
+        querySelectorAll: selector => selector.includes('data-arm')
+            ? armButtons.filter(button => !selector.includes('="right"') || button.dataset.arm === 'right') : [],
+        addEventListener() {},
+    },
+    Plotly: {
+        async react(el, traces, layout) { el.data = traces; el.layout = layout; },
+        async restyle(id, update, indices) {
+            const el = typeof id === 'string' ? get(id) : id;
+            for (const [key, value] of Object.entries(update)) {
+                indices.forEach((index, offset) => { el.data[index][key] = Array.isArray(value) ? value[offset] : value; });
+            }
+        },
+        async relayout(el, update) { if (update['scene.camera']) el.layout.scene.camera = update['scene.camera']; },
+        purge(el) { el.data = null; }, Plots: { resize() {} },
+    },
+    AbortController, DOMException, structuredClone, setTimeout, clearTimeout,
+    ResizeObserver: class { observe() {} disconnect() {} },
+});
+vm.runInContext(fs.readFileSync(path.join(root, 'viewer-core.js'), 'utf8'), context);
+const viewer = context.window.createTrajectoryViewer();
+const identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+const rotated = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]];
+const data = {
+    frames: 3, fps: 30, duration: 0.1, episode: 0, warnings: [], videos: [], pose_source: 'both',
+    profile: 'Wholebody', point_label: '法兰 · state+action',
+};
+for (const arm of ['left', 'right']) {
+    for (const source of ['', '_action']) {
+        const key = arm + source;
+        data[key] = [[0, 0, 0], [1, 2, 3], [2, 3, 4]];
+        data[key + '_speed'] = [null, 1, 1];
+        data[key + '_axes'] = [identity, rotated, null];
+    }
+}
+async function flush() { for (let i = 0; i < 8; i++) await new Promise(setImmediate); }
+async function seek(frame) {
+    get('scrub').value = frame;
+    listeners.get(get('scrub')).get('input')();
+    await flush();
+}
+const local = () => get('plot').data.filter(trace => / (法兰|局部) [XYZ]$/.test(trace.name || ''));
+const trace = (arm, source, axis) => local().find(trace => trace.name === `${arm} ${source} 法兰 ${axis}`);
+
+(async () => {
+    await viewer.load(async () => structuredClone(data));
+    await flush();
+    assert.equal(get('status').className, '');
+    assert.equal(local().length, 12);
+    assert.equal(get('.plot-toolbar > b').textContent, '法兰 · state+action');
+    assert.equal(get('local-frames').textContent, '法兰坐标轴');
+    assert.equal(get('local-frames').disabled, false);
+    assert.equal(trace('左臂', 'state', 'X').x[1], 0.05);
+    assert.equal(trace('左臂', 'state', 'X').line.dash, 'solid');
+    assert.equal(trace('左臂', 'action', 'X').line.dash, 'dash');
+    const camera = get('plot').layout.scene.camera;
+    await seek(1);
+    assert.deepEqual(Array.from(trace('左臂', 'state', 'X').x), [1, 1]);
+    assert.deepEqual(Array.from(trace('左臂', 'state', 'X').y), [2, 2.05]);
+    assert.deepEqual(Array.from(trace('左臂', 'action', 'Y').x), [1, 0.95]);
+    await seek(2);
+    assert.equal(trace('左臂', 'state', 'X').x.length, 0);
+    await seek(1);
+    assert.equal(trace('左臂', 'state', 'X').x.length, 2);
+    listeners.get(get('local-frames')).get('click')();
+    await flush();
+    assert.ok(local().every(trace => trace.visible === false));
+    listeners.get(armButtons[0]).get('click')();
+    listeners.get(get('local-frames')).get('click')();
+    await flush();
+    assert.equal(trace('左臂', 'state', 'X').visible, true);
+    assert.equal(trace('右臂', 'action', 'X').visible, false);
+    assert.equal(get('plot').layout.scene.camera, camera);
+
+    const positionOnly = structuredClone(data);
+    for (const key of Object.keys(positionOnly)) if (key.endsWith('_axes')) delete positionOnly[key];
+    await viewer.load(async () => positionOnly);
+    await flush();
+    assert.equal(local().length, 0);
+    assert.equal(get('local-frames').disabled, true);
+
+    const actionOnly = structuredClone(data);
+    actionOnly.pose_source = 'action'; actionOnly.single_arm = true;
+    for (const key of Object.keys(actionOnly)) if (key.includes('_action')) delete actionOnly[key];
+    await viewer.load(async () => actionOnly);
+    await flush();
+    assert.equal(trace('左臂', 'action', 'X').visible, true);
+    assert.equal(trace('右臂', 'action', 'X').visible, false);
+    const custom = structuredClone(actionOnly);
+    custom.profile = '__custom__'; custom.point_label = 'EE';
+    await viewer.load(async () => custom);
+    await flush();
+    assert.equal(get('local-frames').textContent, '局部坐标轴');
+    assert.equal(get('.plot-toolbar > b').textContent, 'EE');
+    console.log('local frames: rotation, seeking, missing poses, overlays, visibility and reload passed');
+})().catch(error => { console.error(error); process.exitCode = 1; });

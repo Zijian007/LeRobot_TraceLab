@@ -26,5 +26,6 @@ tensorboard/*
 checkpoints/*
 /results/
 output
-tests
 node_modules
+.pytest_cache/
+.ruff_cache/
