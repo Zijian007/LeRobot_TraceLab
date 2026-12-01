@@ -1,0 +1,42 @@
+# LeRobot TraceLab 机器人字段映射配置
+# 新增其他机器人时在 profiles 下追加条目即可；开启 auto_detect_meta: true 时，
+# 优先从数据集 meta/info.json（如 wholebody_export / features）自动适配列名与相机。
+schema_version: "1"
+default_profile: g2
+
+profiles:
+  g2:
+    label: "G2"
+    auto_detect_meta: true
+    frame_label: "法兰"
+    video_key: observation.images.head_color
+    video_keys:
+      - observation.images.head_color
+      - observation.images.hand_left_color
+      - observation.images.hand_right_color
+    arms_key: state.pose
+    action_arms_key: action.pose
+    lr_xyz_indices: [0, 1, 2, 10, 11, 12]
+    lr_xyz_direction: [1, 1, 1, 1, 1, 1]
+    lr_grip_indices: [9, 19]
+    pose_names:
+      - left_x
+      - left_y
+      - left_z
+      - left_rot6d_0
+      - left_rot6d_1
+      - left_rot6d_2
+      - left_rot6d_3
+      - left_rot6d_4
+      - left_rot6d_5
+      - left_gripper
+      - right_x
+      - right_y
+      - right_z
+      - right_rot6d_0
+      - right_rot6d_1
+      - right_rot6d_2
+      - right_rot6d_3
+      - right_rot6d_4
+      - right_rot6d_5
+      - right_gripper

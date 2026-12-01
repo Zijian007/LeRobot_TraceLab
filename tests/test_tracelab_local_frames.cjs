@@ -54,7 +54,7 @@ const identity = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 const rotated = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]];
 const data = {
     frames: 3, fps: 30, duration: 0.1, episode: 0, warnings: [], videos: [], pose_source: 'both',
-    profile: 'Wholebody', point_label: '法兰 · state+action',
+    profile: 'g2', frame_label: '法兰', point_label: '法兰 · state+action',
 };
 for (const arm of ['left', 'right']) {
     for (const source of ['', '_action']) {
@@ -118,7 +118,7 @@ const trace = (arm, source, axis) => local().find(trace => trace.name === `${arm
     assert.equal(trace('左臂', 'action', 'X').visible, true);
     assert.equal(trace('右臂', 'action', 'X').visible, false);
     const custom = structuredClone(actionOnly);
-    custom.profile = '__custom__'; custom.point_label = 'EE';
+    custom.profile = '__custom__'; custom.frame_label = '局部'; custom.point_label = 'EE';
     await viewer.load(async () => custom);
     await flush();
     assert.equal(get('local-frames').textContent, '局部坐标轴');

@@ -1,68 +1,44 @@
 # LeRobot TraceLab
 
-统一的 LeRobot v2.1 轨迹与多路视频质检工作台（fork of [Peaceful-World-X/LeRobot_TraceLab](https://github.com/Peaceful-World-X/LeRobot_TraceLab)）。
+独立的 LeRobot v2.1 轨迹、局部坐标轴与多路视频质检工作台。
 
-同时支持：
+## 特性
 
-- **Wholebody / G2 数据集**：内置 `Wholebody` 类别，优先从数据集 `meta/info.json` 的 `wholebody_export` 自动识别字段与多路相机（缺省时回退到 G2 契约）；支持 State / Action / Both 轨迹切换、法兰局部坐标轴、场景/Episode 选择器与硬删 Episode。
-- **通用 LeRobot v2.1 数据集**：通过 `ee_video_viewer.yaml` 配置的 `H01` / `H01_v1` / `RoboDojo` / `Ebench` / `Robocasa365` / `RoboTwin2` 等类别，以及网页端「自定义」配置。
-- **H01 洗碗任务抽帧**：`tools/reconstruct_dataset.py`。
-- **GitHub Pages 公开演示页**：`public-src/`、`public/`。
-
-本 fork 远程：https://github.com/Zijian007/LeRobot_TraceLab
-
----
+- **统一配置**：通过 [profiles.yaml](profiles.yaml) 声明不同机器人的视频键、位姿列、XYZ 索引/方向、夹爪索引与坐标系名称；开启 `auto_detect_meta: true` 时优先从数据集 `meta/info.json` 自动识别列名与已录相机。
+- **能力驱动 UI**：配置了 `action_arms_key` 的类别自动开放 `State / Action / Both` 轨迹叠加；自动渲染当前帧局部坐标轴（支持 `rot6d` 与四元数）、多路相机同步、速度与夹爪曲线。
+- **通用数据集发现**：递归扫描 `--data-root` 下所有含 `meta/info.json` 的 LeRobot v2.1 目录（最多 4 层，兼容任意目录结构），并将列表、加载与删除限制在 `--data-root` 沙盒内。
+- **硬删单集**：支持网页端或 CLI 硬删指定 `episode_index` 并顺延重编号后续集（与 `episode_recorder` 共用文件写锁）。
 
 ## 快速启动
 
-依赖见 `pyproject.toml`（核心：`fastapi`、`pydantic>=2`、`uvicorn`、`pyarrow`、`numpy`、`plotly`、`pyyaml`；可选：`g2_policy_protocol`、`episode_recorder`）。
-
 ```bash
-# 直接运行（自动读取本仓 src/ 与 ee_video_viewer.yaml）
-python ee_video_viewer.py --data-root /path/to/recorded --port 9090
+# 最简方式：直接把数据根目录作为第一个参数传给 run.sh
+bash run.sh /path/to/datasets
 
-# 或以模块方式运行
-PYTHONPATH=src python -m lerobot_tracelab.server --data-root /path/to/recorded --port 9090
+# 指定端口 / 配置 / 默认类别
+bash run.sh /path/to/datasets --port 9091 --profile g2
+bash run.sh --data-root /path/to/datasets --config /path/to/profiles.yaml
 
-# 指定默认类别（如 H01）
-python ee_video_viewer.py --profile H01
+# 或直接以 Python 模块启动（支持源码运行，无需安装）
+PYTHONPATH=src python -m lerobot_tracelab --data-root /path/to/datasets --port 9090
+
+# 若已可编辑安装（pip install -e .）
+tracelab --data-root /path/to/datasets
 ```
 
-打开 http://localhost:9090，选类别、填或选数据集目录（如 `.../lerobot_v21`）与 episode。
+也可以直接修改 [run.sh](run.sh) 顶部的 `DATA_ROOT` / `PORT` 等变量后执行 `bash run.sh`。
 
-### Wholebody 快捷入口
+打开浏览器访问 `http://localhost:9090`，点击「选场景」或填入数据集目录即可查看。
 
-在 `wholebody` 仓内保留了薄转发脚本，默认将 `--data-root` 指向 `<wholebody>/recorded`：
-
-```bash
-bash wholebody/launcher/real/start_tracelab.sh
-```
-
-### 硬删单集 CLI
+## 硬删单集 CLI
 
 ```bash
-PYTHONPATH=src python -m lerobot_tracelab.delete_v21 /path/to/lerobot_v21 --episode 3 --dry-run
+PYTHONPATH=src python -m lerobot_tracelab.delete_v21 /path/to/dataset --episode 3 --dry-run
 ```
-
----
 
 ## 开发与测试
 
 ```bash
 pytest -q
-ruff check src tests ee_video_viewer.py
+ruff check src tests
 ```
-
----
-
-## H01 数据集重构
-
-```bash
-python tools/reconstruct_dataset.py \
-    --source-root /path/to/H01_dataset \
-    --all-episodes \
-    --target-duration 24 \
-    --workers 16
-```
-
-规则针对 H01 洗碗五阶段（右—左—右—左—右），与 G2 Wholebody 采数无关。

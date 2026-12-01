@@ -7,8 +7,8 @@
     <title>LeRobot TraceLab</title>
     <link rel="icon" href="data:,">
     <script src="assets/plotly.min.js" defer></script>
-    <script src="assets/viewer-core.js?v=wholebody-9" defer></script>
-    <link rel="stylesheet" href="assets/viewer.css?v=wholebody-8">
+    <script src="assets/viewer-core.js" defer></script>
+    <link rel="stylesheet" href="assets/viewer.css">
 </head>
 
 <body>
@@ -26,9 +26,9 @@
     <div id="task-bar" class="task-bar" hidden><span class="task-label">Task</span><span id="task-prompt" class="task-prompt"></span></div>
     <dialog id="scene-box" class="scene-box">
         <div class="scene-box-head"><b>选择场景</b><button type="button" class="secondary" onclick="$('scene-box').close()">关闭</button></div>
-        <p class="scene-box-hint">扫描 <code>recorded/{vr,gello,sim}/&lt;scene&gt;/lerobot_v21</code>。点一项填入数据集目录。</p>
-        <div id="scene-list" class="scene-list" role="listbox" aria-label="已导出场景"></div>
-        <p id="scene-empty" class="scene-empty" hidden>还没有导出的 v2.1 数据集。先采数并导出后再刷新列表。</p>
+        <p class="scene-box-hint">扫描 <code>--data-root</code> 下所有包含 <code>meta/info.json</code> 的 LeRobot v2.1 数据集。点一项填入数据集目录。</p>
+        <div id="scene-list" class="scene-list" role="listbox" aria-label="数据集列表"></div>
+        <p id="scene-empty" class="scene-empty" hidden>在 --data-root 下未发现 LeRobot v2.1 数据集。</p>
     </dialog>
     <dialog id="episode-box" class="scene-box">
         <div class="scene-box-head"><b>选择 Episode</b><button type="button" class="secondary" onclick="$('episode-box').close()">关闭</button></div>
@@ -39,7 +39,7 @@
     </dialog>
     <dialog id="delete-box" class="scene-box">
         <div class="scene-box-head"><b>硬删 Episode</b><button type="button" class="secondary" onclick="$('delete-box').close()">取消</button></div>
-        <p class="scene-box-hint">将永久删除 parquet / 三路视频 / meta 行，并重编号后续集。不改 raw，也不改 task 文案。请先停掉 LeRobot watcher。</p>
+        <p class="scene-box-hint">将永久删除该集的 parquet、视频与 meta 行，并顺延重编号后续集（不修改 tasks.jsonl）。若数据集正在写入将被文件锁阻止。</p>
         <p id="delete-summary" class="delete-summary"></p>
         <div class="delete-actions">
             <button type="button" class="danger" id="delete-confirm" onclick="confirmDeleteEpisode()">确认删除</button>
@@ -47,22 +47,22 @@
         </div>
         <p id="delete-status" class="scene-empty" role="status"></p>
     </dialog>
-    <dialog id="config-box" class="config-box"><b>自定义类别配置</b><p style="font-size:12px;color:#62584f">配置只存在当前浏览器，不会改导出契约 / YAML。数组必须填写 6 个数字，前 3 个是左臂 XYZ，后 3 个是右臂 XYZ。</p><table style="width:100%;font-size:12px;margin:10px 0 14px;border-collapse:collapse"><tr><th style="text-align:left">参数</th><th style="text-align:left">填写说明</th></tr><tr><td>video_key</td><td>主相机（时钟源），例如 observation.images.head_color</td></tr><tr><td>video_keys</td><td>可选多路，逗号分隔；第一路应与 video_key 一致</td></tr><tr><td>arms_key</td><td>Parquet 中的位置或状态字段名称</td></tr><tr><td>lr_xyz_indices</td><td>6 个索引，例如 0,1,2,10,11,12</td></tr><tr><td>lr_xyz_direction</td><td>6 个方向系数，只能填写 1 或 -1</td></tr></table><div class="config-grid">
+    <dialog id="config-box" class="config-box"><b>自定义类别配置</b><p style="font-size:12px;color:#62584f">配置仅保存在当前浏览器，不会改动 profiles.yaml。数组必须填写 6 个数字，前 3 个是左臂 XYZ，后 3 个是右臂 XYZ。</p><table style="width:100%;font-size:12px;margin:10px 0 14px;border-collapse:collapse"><tr><th style="text-align:left">参数</th><th style="text-align:left">填写说明</th></tr><tr><td>video_key</td><td>主相机（时钟源），例如 observation.images.head_color</td></tr><tr><td>video_keys</td><td>可选多路，逗号分隔；第一路应与 video_key 一致</td></tr><tr><td>arms_key</td><td>Parquet 中的位置或状态字段名称</td></tr><tr><td>lr_xyz_indices</td><td>6 个索引，例如 0,1,2,10,11,12</td></tr><tr><td>lr_xyz_direction</td><td>6 个方向系数，只能填写 1 或 -1</td></tr></table><div class="config-grid">
         <label for="cfg-video">video_key</label><input id="cfg-video"><label for="cfg-arms">arms_key</label><input id="cfg-arms">
-        <label for="cfg-videos">video_keys<br>（可选）</label><input id="cfg-videos" placeholder="observation.images.head_color 等完整键名，逗号分隔" style="grid-column:2/-1">
+        <label for="cfg-videos">video_keys<br>（可选）</label><input id="cfg-videos" placeholder="完整视频键名，逗号分隔" style="grid-column:2/-1">
         <label for="cfg-indices">lr_xyz_indices</label><input id="cfg-indices" placeholder="0,1,2,10,11,12"><label for="cfg-direction">lr_xyz_direction</label><input id="cfg-direction" placeholder="1,1,1,1,1,1">
         <label for="cfg-offset">位置偏移<br>（可选，米）</label><input id="cfg-offset" placeholder="留空为 0；左 XYZ、右 XYZ">
         <label for="cfg-grip-offset">夹爪局部偏移<br>（可选，米）</label><input id="cfg-grip-offset" placeholder="留空显示原 EE；左 XYZ、右 XYZ">
-        <p style="grid-column:1/-1">位置偏移在方向变换后相加。夹爪局部偏移随姿态旋转。G2 默认映射来自导出契约，无需改这里。</p>
+        <p style="grid-column:1/-1">位置偏移在方向变换后相加，夹爪局部偏移随姿态旋转。预设类别请在 profiles.yaml 中维护。</p>
         <span></span><button type="button" onclick="saveProfileConfig()">保存配置</button><button type="button" onclick="$('config-box').close()">取消</button><span id="config-status" role="status"></span>
     </div></dialog>
     <main class="layout">
         <section class="panel">
             <div class="plot-toolbar">
-                <b>法兰</b>
+                <b>EE</b>
                 <div class="plot-readout"><span class="readout-title left-label">左臂</span><span id="left-x">—</span><span id="left-y">—</span><span id="left-z">—</span><span id="left-v">—</span><span class="readout-title">右臂</span><span id="right-x">—</span><span id="right-y">—</span><span id="right-z">—</span><span id="right-v">—</span></div>
                 <button data-arm="left" disabled>左臂</button><button data-arm="right" disabled>右臂</button><button data-arm="both" disabled>同时</button>
-                <button id="local-frames" class="active" aria-pressed="true" disabled title="当前帧法兰坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm">法兰坐标轴</button>
+                <button id="local-frames" class="active" aria-pressed="true" disabled title="当前帧末端坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm">局部坐标轴</button>
                 <span class="toolbar-sep" aria-hidden="true"></span>
                 <button data-camera="home" disabled title="复位视角 (R / 1)">复位</button>
                 <button data-camera="top" disabled title="俯视 XY (2)">俯视</button>
@@ -115,14 +115,16 @@
     <script>
 const $ = id => document.getElementById(id);
 let viewer;
+const profileMeta = new Map();
 function message(text, error=false) { $('status').textContent=text; $('status').className=error?'error':''; }
 function toggleConfig() { $('config-status').textContent = ''; $('config-box').showModal(); loadProfileConfig('__custom__'); }
+function profileSupportsPoseSource(id) { return Boolean(profileMeta.get(id)?.supports_pose_source); }
 async function loadProfileConfig() {
     const name = arguments[0] || $('profile').value; if (!name) return;
-    if (name === '__custom__') { try { const saved = localStorage.getItem('ee-viewer-custom-config'); if (!saved) return loadProfileConfig($('profile').dataset.customSource || $('profile').options[0].value); const c = JSON.parse(saved); $('cfg-video').value=c.video_key||''; $('cfg-arms').value=c.arms_key||''; $('cfg-videos').value=Array.isArray(c.video_keys)?c.video_keys.join(','):(c.video_keys||''); $('cfg-indices').value=(c.lr_xyz_indices||[]).join(','); $('cfg-direction').value=(c.lr_xyz_direction||[]).join(','); $('cfg-offset').value=(c.lr_xyz_offset||[]).join(','); $('cfg-grip-offset').value=(c.lr_grip_offset||[]).join(','); } catch {} return; }
+    if (name === '__custom__') { try { const saved = localStorage.getItem('tracelab-custom-config'); if (!saved) return loadProfileConfig($('profile').dataset.customSource || $('profile').options[0].value); const c = JSON.parse(saved); $('cfg-video').value=c.video_key||''; $('cfg-arms').value=c.arms_key||''; $('cfg-videos').value=Array.isArray(c.video_keys)?c.video_keys.join(','):(c.video_keys||''); $('cfg-indices').value=(c.lr_xyz_indices||[]).join(','); $('cfg-direction').value=(c.lr_xyz_direction||[]).join(','); $('cfg-offset').value=(c.lr_xyz_offset_m||[]).join(','); $('cfg-grip-offset').value=(c.lr_grip_offset_m||[]).join(','); } catch {} return; }
     try { const r = await fetch(`api/profile-config?${new URLSearchParams({ profile: name })}`, { cache: 'no-store' }); const c = await r.json(); if (!r.ok) throw new Error(c.detail || '配置读取失败');
         $('cfg-video').value = c.video_key; $('cfg-arms').value = c.arms_key; $('cfg-videos').value = (c.video_keys || []).join(','); $('cfg-indices').value = c.lr_xyz_indices.join(','); $('cfg-direction').value = c.lr_xyz_direction.join(','); $('config-status').textContent = '';
-        $('cfg-offset').value = (c.lr_xyz_offset || []).join(','); $('cfg-grip-offset').value = (c.lr_grip_offset || []).join(',');
+        $('cfg-offset').value = (c.lr_xyz_offset_m || []).join(','); $('cfg-grip-offset').value = (c.lr_grip_offset_m || []).join(',');
     } catch (e) { $('config-status').textContent = e.message; }
 }
 async function saveProfileConfig() {
@@ -130,31 +132,33 @@ async function saveProfileConfig() {
     const payload = { video_key: $('cfg-video').value.trim(), arms_key: $('cfg-arms').value.trim(), lr_xyz_indices: parse('cfg-indices'), lr_xyz_direction: parse('cfg-direction') };
     const keys = $('cfg-videos').value.split(',').map(v => v.trim()).filter(Boolean);
     if (keys.length) payload.video_keys = keys;
-    payload.lr_xyz_offset = $('cfg-offset').value.trim() ? parse('cfg-offset') : [0,0,0,0,0,0];
-    payload.lr_grip_offset = $('cfg-grip-offset').value.trim() ? parse('cfg-grip-offset') : [0,0,0,0,0,0];
-    if ([payload.lr_xyz_offset, payload.lr_grip_offset].some(v => v.length !== 6 || v.some(x => !Number.isFinite(x)))) { $('config-status').textContent = '偏移必须是 6 个有限数字，或留空'; return; }
-    try { if (name === '__custom__') { localStorage.setItem('ee-viewer-custom-config', JSON.stringify(payload)); $('config-box').close(); message('自定义配置已保存，请点击加载'); return; } $('config-status').textContent = 'Wholebody 映射来自导出契约，不能在此保存'; } catch (e) { $('config-status').textContent = e.message; }
+    payload.lr_xyz_offset_m = $('cfg-offset').value.trim() ? parse('cfg-offset') : [0,0,0,0,0,0];
+    payload.lr_grip_offset_m = $('cfg-grip-offset').value.trim() ? parse('cfg-grip-offset') : [0,0,0,0,0,0];
+    if ([payload.lr_xyz_offset_m, payload.lr_grip_offset_m].some(v => v.length !== 6 || v.some(x => !Number.isFinite(x)))) { $('config-status').textContent = '偏移必须是 6 个有限数字，或留空'; return; }
+    try { if (name === '__custom__') { localStorage.setItem('tracelab-custom-config', JSON.stringify(payload)); $('config-box').close(); message('自定义配置已保存，请点击加载'); return; } $('config-status').textContent = '预设类别请编辑 profiles.yaml，或切换到「自定义」保存'; } catch (e) { $('config-status').textContent = e.message; }
 }
 
 function syncPoseSourceVisibility() {
-    const wholebody = $('profile').value === 'Wholebody';
-    $('pose-source').disabled = !wholebody;
-    $('pose-source-label').hidden = !wholebody;
-    $('pose-source').hidden = !wholebody;
+    const supported = profileSupportsPoseSource($('profile').value);
+    $('pose-source').disabled = !supported;
+    $('pose-source-label').hidden = !supported;
+    $('pose-source').hidden = !supported;
 }
 
 async function initProfiles() {
     const response = await fetch('api/profiles', { cache: 'no-store' });
     const config = await response.json();
     if (!response.ok) throw new Error(typeof config.detail === 'string' ? config.detail : '类别配置加载失败');
+    profileMeta.clear();
+    for (const p of config.profiles) profileMeta.set(p.id, p);
     $('profile').replaceChildren(...config.profiles.map(p => new Option(p.label, p.id)), new Option('自定义', '__custom__'));
-    let saved; try { saved = localStorage.getItem('ee-viewer-profile'); } catch {}
+    let saved; try { saved = localStorage.getItem('tracelab-profile'); } catch {}
     $('profile').value = config.profiles.some(p => p.id === saved) ? saved : config.default_profile;
     const sources = config.pose_sources || [
         { id: 'state', label: 'State' }, { id: 'action', label: 'Action' }, { id: 'both', label: 'Both' },
     ];
     $('pose-source').replaceChildren(...sources.map(s => new Option(s.label, s.id)));
-    let savedPose; try { savedPose = localStorage.getItem('ee-viewer-pose-source'); } catch {}
+    let savedPose; try { savedPose = localStorage.getItem('tracelab-pose-source'); } catch {}
     const defaultPose = config.default_pose_source || 'state';
     $('pose-source').value = sources.some(s => s.id === savedPose) ? savedPose : defaultPose;
     syncPoseSourceVisibility();
@@ -270,7 +274,7 @@ function fillTaskLines(host, lines) {
 
 function selectScene(path) {
     $('path').value = path;
-    try { localStorage.setItem('ee-viewer-dataset-path', path); } catch {}
+    try { localStorage.setItem('tracelab-dataset-path', path); } catch {}
     $('scene-box').close();
     $('episode-index').value = '0';
     message(`已选场景：${path}`);
@@ -279,7 +283,7 @@ function selectScene(path) {
 
 function selectEpisode(index) {
     $('episode-index').value = String(index);
-    try { localStorage.setItem('ee-viewer-episode-index', String(index)); } catch {}
+    try { localStorage.setItem('tracelab-episode-index', String(index)); } catch {}
     $('episode-box').close();
     loadEpisode();
 }
@@ -289,7 +293,7 @@ function stepEpisode(delta) {
     const next = (Number.isInteger(current) ? current : 0) + delta;
     if (next < 0) { message('已经是第 0 集', true); return; }
     $('episode-index').value = String(next);
-    try { localStorage.setItem('ee-viewer-episode-index', String(next)); } catch {}
+    try { localStorage.setItem('tracelab-episode-index', String(next)); } catch {}
     loadEpisode();
 }
 
@@ -297,7 +301,7 @@ async function openScenePicker() {
     const list = $('scene-list'), empty = $('scene-empty');
     list.replaceChildren();
     empty.hidden = true;
-    empty.textContent = '还没有导出的 v2.1 数据集。先采数并导出后再刷新列表。';
+    empty.textContent = '在 --data-root 下未发现 LeRobot v2.1 数据集。';
     $('scene-box').showModal();
     try {
         const response = await fetch('api/scenes', { cache: 'no-store' });
@@ -314,7 +318,7 @@ async function openScenePicker() {
             button.setAttribute('aria-selected', scene.path === current ? 'true' : 'false');
             const title = document.createElement('span');
             title.className = 'scene-item-title';
-            title.textContent = scene.label || `${scene.channel} / ${scene.scene}`;
+            title.textContent = scene.label || scene.name || scene.path;
             const meta = document.createElement('span');
             meta.className = 'scene-item-meta';
             meta.textContent = `${scene.episodes ?? 0} 集 · ${scene.path}`;
@@ -385,19 +389,19 @@ async function loadEpisode() {
     refreshOverview(path);
     await viewer.load(async signal => {
         const query = { dataset_path: path, episode_index: String(episodeIndex), profile };
-        if (profile === 'Wholebody') query.pose_source = $('pose-source').value || 'state';
+        if (profileSupportsPoseSource(profile)) query.pose_source = $('pose-source').value || 'state';
         if (profile === '__custom__') {
-            const saved = JSON.parse(localStorage.getItem('ee-viewer-custom-config') || '{}');
-            query.config_json = JSON.stringify(Object.fromEntries(['video_key', 'video_keys', 'arms_key', 'lr_xyz_indices', 'lr_xyz_direction', 'lr_xyz_offset', 'lr_grip_offset'].filter(k => k in saved).map(k => [k, saved[k]])));
+            const saved = JSON.parse(localStorage.getItem('tracelab-custom-config') || '{}');
+            query.config_json = JSON.stringify(Object.fromEntries(['video_key', 'video_keys', 'arms_key', 'lr_xyz_indices', 'lr_xyz_direction', 'lr_xyz_offset_m', 'lr_grip_offset_m'].filter(k => k in saved).map(k => [k, saved[k]])));
         }
         const response = await fetch(`api/episode?${new URLSearchParams(query)}`, { signal });
         const data = await response.json();
         if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '加载失败，请检查文件路径');
         try {
-            localStorage.setItem('ee-viewer-dataset-path', path);
-            localStorage.setItem('ee-viewer-episode-index', String(episodeIndex));
-            localStorage.setItem('ee-viewer-profile', data.profile);
-            if (data.pose_source) localStorage.setItem('ee-viewer-pose-source', data.pose_source);
+            localStorage.setItem('tracelab-dataset-path', path);
+            localStorage.setItem('tracelab-episode-index', String(episodeIndex));
+            localStorage.setItem('tracelab-profile', data.profile);
+            if (data.pose_source) localStorage.setItem('tracelab-pose-source', data.pose_source);
         } catch {}
         return data;
     });
@@ -448,12 +452,12 @@ async function confirmDeleteEpisode() {
         await refreshOverview(path);
         if (remaining <= 0) {
             $('episode-index').value = '0';
-            try { localStorage.setItem('ee-viewer-episode-index', '0'); } catch {}
+            try { localStorage.setItem('tracelab-episode-index', '0'); } catch {}
             return;
         }
         const next = Math.min(episodeIndex, remaining - 1);
         $('episode-index').value = String(next);
-        try { localStorage.setItem('ee-viewer-episode-index', String(next)); } catch {}
+        try { localStorage.setItem('tracelab-episode-index', String(next)); } catch {}
         await loadEpisode();
     } catch (error) {
         status.textContent = error.message || '删除失败';
@@ -464,7 +468,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     viewer = createTrajectoryViewer();
     $('path').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) loadEpisode(); });
     $('episode-index').addEventListener('keydown', e => { if (e.key === 'Enter') loadEpisode(); });
-    try { $('path').value = localStorage.getItem('ee-viewer-dataset-path') || ''; $('episode-index').value = localStorage.getItem('ee-viewer-episode-index') || '0'; } catch {}
+    try { $('path').value = localStorage.getItem('tracelab-dataset-path') || ''; $('episode-index').value = localStorage.getItem('tracelab-episode-index') || '0'; } catch {}
     try { await initProfiles(); } catch (error) { message(error.message, true); return; }
     $('profile').dataset.customSource = $('profile').value;
     $('profile').addEventListener('change', () => {
@@ -475,7 +479,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         else $('profile').dataset.customSource = $('profile').value;
     });
     $('pose-source').addEventListener('change', () => {
-        try { localStorage.setItem('ee-viewer-pose-source', $('pose-source').value); } catch {}
+        try { localStorage.setItem('tracelab-pose-source', $('pose-source').value); } catch {}
         if ($('path').value) loadEpisode();
     });
     if ($('path').value) loadEpisode();

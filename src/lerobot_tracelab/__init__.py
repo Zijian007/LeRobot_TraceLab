@@ -1,22 +1,42 @@
-"""Offline LeRobot v2.1 EE trajectory, local frame, and camera viewer.
+"""Standalone LeRobot v2.1 trajectory, local-axes, and multi-camera viewer.
 
-Start with::
+Start the web UI with::
 
-    python -m lerobot_tracelab.server --data-root /path/to/recorded
-
-or ``python ee_video_viewer.py``. Does not import GDK or ``wholebody``.
+    python -m lerobot_tracelab --data-root /path/to/datasets
 """
 
-from lerobot_tracelab.profiles import (
+from __future__ import annotations
+
+from lerobot_tracelab.datasets import (
     DEFAULT_DATA_ROOT,
+    get_data_root,
+    list_dataset_episodes,
+    list_lerobot_v21_datasets,
+    resolve_dataset,
+    set_data_root,
+    summarize_dataset,
+)
+from lerobot_tracelab.profiles import (
+    DEFAULT_CONFIG_PATH,
     POSE_SOURCES,
-    WHOLEBODY_PROFILE_NAME,
-    wholebody_profile,
+    ProfileConfig,
+    ProfilesFileConfig,
+    load_profiles,
+    normalize_pose_source,
 )
 
 __all__ = [
+    "DEFAULT_CONFIG_PATH",
     "DEFAULT_DATA_ROOT",
     "POSE_SOURCES",
-    "WHOLEBODY_PROFILE_NAME",
-    "wholebody_profile",
+    "ProfileConfig",
+    "ProfilesFileConfig",
+    "get_data_root",
+    "list_dataset_episodes",
+    "list_lerobot_v21_datasets",
+    "load_profiles",
+    "normalize_pose_source",
+    "resolve_dataset",
+    "set_data_root",
+    "summarize_dataset",
 ]

@@ -28,20 +28,23 @@ from lerobot_tracelab.delete_v21 import (  # noqa: E402
     DeleteEpisodeError,
     delete_episode_v21,
 )
-from lerobot_tracelab.profiles import g2_pose_constants, wholebody_profile  # noqa: E402
+from lerobot_tracelab.profiles import load_profiles  # noqa: E402
 
 
 def _build_mini_dataset(root: Path, lengths: tuple[int, ...] = (3, 5, 4)) -> DatasetWriter:
-    state_pose, action_pose, _pose_dim, pose_names = g2_pose_constants()
-    profile = wholebody_profile()
+    g2 = load_profiles().profiles["g2"]
+    assert g2.action_arms_key is not None
+    assert g2.pose_names is not None
+    assert g2.video_keys is not None
+    pose_names = tuple(g2.pose_names)
     columns = (
-        ColumnSpec(key=state_pose, names=pose_names),
-        ColumnSpec(key=action_pose, names=pose_names),
+        ColumnSpec(key=g2.arms_key, names=pose_names),
+        ColumnSpec(key=g2.action_arms_key, names=pose_names),
     )
     camera_names = ("head", "left_wrist", "right_wrist")
     cameras = tuple(
         CameraSpec(name=name, feature_key=feature_key)
-        for name, feature_key in zip(camera_names, profile["video_keys"], strict=True)
+        for name, feature_key in zip(camera_names, g2.video_keys, strict=True)
     )
     writer = DatasetWriter(
         root,
@@ -95,7 +98,6 @@ class DeleteV21Tests(unittest.TestCase):
             stats = read_jsonl(root / "meta" / "episodes_stats.jsonl")
             self.assertEqual([row["episode_index"] for row in stats], [0, 1])
 
-            # Old middle files gone; former ep2 now at index 1.
             mid = root / DEFAULT_DATA_PATH.format(episode_chunk=0, episode_index=2)
             self.assertFalse(mid.exists())
             kept = root / DEFAULT_DATA_PATH.format(episode_chunk=0, episode_index=1)
@@ -134,7 +136,7 @@ class DeleteV21Tests(unittest.TestCase):
             with dataset_write_lock(root), self.assertRaisesRegex(DeleteEpisodeError, "正在写入"):
                 self.assertTrue((root.parent / f".{root.name}.write.lock").is_file())
                 delete_episode_v21(root, 0)
-            self.assertEqual(delete_episode_v21(root, 0)["deleted"], 0)  # lock released: delete proceeds
+            self.assertEqual(delete_episode_v21(root, 0)["deleted"], 0)
 
     def test_missing_episode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

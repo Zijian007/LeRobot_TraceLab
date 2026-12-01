@@ -381,10 +381,10 @@ function prepare() {
     homeCamera = trajectoryInitialCamera(d, bounds);
     showTaskPrompt(d.task);
     document.querySelector('.plot-toolbar > b').textContent = d.point_label || 'EE';
-    const flange = d.profile === 'Wholebody';
+    const frameLabel = d.frame_label || '局部';
     if ($('local-frames')) {
-        $('local-frames').textContent = flange ? '法兰坐标轴' : '局部坐标轴';
-        $('local-frames').title = `当前帧${flange ? '法兰' : '末端'}坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm`;
+        $('local-frames').textContent = `${frameLabel}坐标轴`;
+        $('local-frames').title = `当前帧${frameLabel === '局部' ? '末端' : frameLabel}坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm`;
     }
     const single = Boolean(d.single_arm);
     for (const id of ['right-x','right-y','right-z','right-v']) $(id).style.display = single ? 'none' : '';
@@ -435,7 +435,7 @@ function actionTraces(arm) {
 function localFrameTraces(startIndex) {
     localFrames = [];
     const result = [];
-    const frameLabel = d.profile === 'Wholebody' ? '法兰' : '局部';
+    const frameLabel = d.frame_label || '局部';
     for (const arm of Object.keys(ARMS)) {
         for (const action of [false, true]) {
             if (action && !hasActionOverlay()) continue;
