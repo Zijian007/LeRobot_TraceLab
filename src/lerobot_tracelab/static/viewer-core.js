@@ -5,6 +5,8 @@ function poseSeriesKeys(data) {
 }
 
 const LOCAL_FRAME_LENGTH_M = 0.05;
+const MIN_AXIS_SPAN_M = 0.3;
+const MIN_BOX_ASPECT_RATIO = 0.5;
 
 function localFrameSegments(point, axes) {
     if (!axes) return Array.from({ length: 3 }, () => ({ x: [], y: [], z: [] }));
@@ -32,10 +34,29 @@ function axisExtents(data) {
     };
 }
 
+function hasLocalFrames(data) {
+    return poseSeriesKeys(data).some(key => data[`${key}_axes`]?.some(Boolean));
+}
+
 function sceneBounds(data) {
     const e = axisExtents(data);
-    const pad = poseSeriesKeys(data).some(key => data[`${key}_axes`]?.some(Boolean)) ? LOCAL_FRAME_LENGTH_M : 0;
-    return { x: [e.x0 - pad, e.x1 + pad], y: [e.y0 - pad, e.y1 + pad], z: [e.z0 - pad, e.z1 + pad] };
+    const pad = hasLocalFrames(data) ? LOCAL_FRAME_LENGTH_M : 0;
+    const ranges = {
+        x: [e.x0 - pad, e.x1 + pad],
+        y: [e.y0 - pad, e.y1 + pad],
+        z: [e.z0 - pad, e.z1 + pad],
+    };
+    const spans = ['x', 'y', 'z'].map(axis => ranges[axis][1] - ranges[axis][0]);
+    const minSpan = Math.max(MIN_AXIS_SPAN_M, Math.max(...spans) * MIN_BOX_ASPECT_RATIO);
+    for (const axis of ['x', 'y', 'z']) {
+        const [lo, hi] = ranges[axis];
+        const span = hi - lo;
+        if (span < minSpan) {
+            const center = (lo + hi) / 2;
+            ranges[axis] = [center - minSpan / 2, center + minSpan / 2];
+        }
+    }
+    return ranges;
 }
 
 function trajectoryCentroid(data) {
@@ -63,8 +84,16 @@ function dataToCameraCenter(point, bounds) {
     return center;
 }
 
+function hasArmMotion(points) {
+    const first = points?.find(point => point.every(Number.isFinite));
+    if (!first) return false;
+    return points.some(point => point.every(Number.isFinite)
+        && Math.hypot(point[0] - first[0], point[1] - first[1], point[2] - first[2]) > 1e-4);
+}
+
 function leftRightDelta(data) {
     if (data.single_arm || !data.left.length || data.left.length !== data.right.length) return null;
+    if (!hasArmMotion(data.left) || !hasArmMotion(data.right)) return null;
     const delta = [0, 0, 0];
     let widest = [0, 0, 0], widestLength = 0;
     for (let i = 0; i < data.left.length; i++) {
@@ -320,8 +349,12 @@ function showTaskPrompt(task) {
     bar.hidden = !text;
 }
 
-function axisTraces(data) {
+function axisTraces(data, bounds = sceneBounds(data)) {
     const e = axisExtents(data);
+    const pad = hasLocalFrames(data) ? LOCAL_FRAME_LENGTH_M : 0;
+    const maxSpan = Math.max(...['x', 'y', 'z'].map(axis => bounds[axis][1] - bounds[axis][0]));
+    const minPositive = Math.max(0.15, maxSpan * 0.25);
+    const positiveEnd = (axis, rawMax) => Math.max(rawMax, Math.min(bounds[axis][1] - pad, minPositive));
     const line = (x, y, z, color, label) => ({
         type: 'scatter3d', mode: 'lines+text', x, y, z,
         text: x.map((_, i) => i === x.length - 1 ? label : ''),
@@ -330,9 +363,9 @@ function axisTraces(data) {
         line: { color, width: 10 }, hoverinfo: 'skip', showlegend: false,
     });
     return [
-        line([e.x0, 0, e.x1], [0, 0, 0], [0, 0, 0], '#e74c3c', 'X'),
-        line([0, 0, 0], [e.y0, 0, e.y1], [0, 0, 0], '#2ecc71', 'Y'),
-        line([0, 0, 0], [0, 0, 0], [e.z0, 0, e.z1], '#3498db', 'Z'),
+        line([e.x0, 0, positiveEnd('x', e.x1)], [0, 0, 0], [0, 0, 0], '#e74c3c', 'X'),
+        line([0, 0, 0], [e.y0, 0, positiveEnd('y', e.y1)], [0, 0, 0], '#2ecc71', 'Y'),
+        line([0, 0, 0], [0, 0, 0], [e.z0, 0, positiveEnd('z', e.z1)], '#3498db', 'Z'),
         {
             type: 'scatter3d', mode: 'markers+text', x: [0], y: [0], z: [0],
             text: ['O'], textposition: 'bottom center',
@@ -499,7 +532,7 @@ async function draw() {
     plot.removeListener?.('plotly_relayout', rememberCamera);
     const plotTraces = [...Object.keys(ARMS).flatMap(traces)];
     if (hasActionOverlay()) plotTraces.push(...Object.keys(ARMS).flatMap(actionTraces));
-    plotTraces.push(...axisTraces(d));
+    plotTraces.push(...axisTraces(d, bounds));
     plotTraces.push(...localFrameTraces(plotTraces.length));
     await Plotly.react(plot, plotTraces, {
         uirevision: `ee-trajectory-${generation}`, paper_bgcolor: '#fffaf5', font: { color: '#262421' },
@@ -515,6 +548,17 @@ async function draw() {
     plot.on('plotly_relayouting', rememberCamera);
     plot.on('plotly_relayout', rememberCamera);
     for (const button of document.querySelectorAll('[data-dragmode]')) button.classList.toggle('active', button.dataset.dragmode === dragMode);
+    const sideChartLayout = (titleText, yaxis, uirevision) => ({
+        margin: { l: 38, r: 8, t: 10, b: 20 }, autosize: true, paper_bgcolor: '#fffaf5', plot_bgcolor: '#fffaf5',
+        font: { color: '#62584f', size: 9 },
+        legend: {
+            orientation: 'h', x: 0, y: 1.02, xanchor: 'left', yanchor: 'bottom', font: { size: 9 },
+            title: { text: `${titleText}  `, side: 'left', font: { size: 11, color: '#62584f' } },
+        },
+        xaxis: { range: [0, Math.max(1, d.frames - 1)], gridcolor: '#eadfd5' },
+        yaxis,
+        uirevision,
+    });
     for (const arm of Object.keys(ARMS)) {
         const a = ARMS[arm], c = cache[arm], chart = $(`speed-chart-${arm}`), gripChart = $(`grip-chart-${arm}`);
         const series = [
@@ -531,12 +575,11 @@ async function draw() {
             series.push({ x: [0, Math.max(1, d.frames - 1)], y: [c.stats[key], c.stats[key]], mode: 'lines', name: label, line: { color: a.light, width: 1.4, dash }, hovertemplate: `${label}（非零）%{y:.4f} m/s<extra></extra>` });
         }
         chart.removeAllListeners?.('plotly_click');
-        await Plotly.react(chart, series, {
-            margin: { l: 38, r: 8, t: 35, b: 20 }, autosize: true, paper_bgcolor: '#fffaf5', plot_bgcolor: '#fffaf5',
-            font: { color: '#62584f', size: 9 }, title: { text: `${a.name}速度`, font: { size: 11 }, x: .02 },
-            legend: { orientation: 'h', x: 0, y: 1.12, font: { size: 9 } },
-            xaxis: { range: [0, Math.max(1, d.frames - 1)], gridcolor: '#eadfd5' }, yaxis: { title: { text: 'm/s' }, gridcolor: '#eadfd5' }, uirevision: `${generation}-${arm}`,
-        }, { responsive: true, displaylogo: false });
+        await Plotly.react(chart, series, sideChartLayout(
+            `${a.name}速度`,
+            { title: { text: 'm/s' }, gridcolor: '#eadfd5' },
+            `${generation}-${arm}`,
+        ), { responsive: true, displaylogo: false });
         chart.on('plotly_click', clicked);
         gripChart.removeAllListeners?.('plotly_click');
         if (c.grips && c.gripCustom) {
@@ -553,14 +596,11 @@ async function draw() {
                     { x: [0], y: [c.action.grips[0]], customdata: [c.action.gripCustom[0]], mode: 'lines', name: 'action已播放', line: { color: a.actionColor, width: 2, dash: 'dash' }, hovertemplate: actionHover },
                 );
             }
-            await Plotly.react(gripChart, gripSeries, {
-                margin: { l: 38, r: 8, t: 35, b: 20 }, autosize: true, paper_bgcolor: '#fffaf5', plot_bgcolor: '#fffaf5',
-                font: { color: '#62584f', size: 9 }, title: { text: `${a.name}夹爪`, font: { size: 11 }, x: .02 },
-                legend: { orientation: 'h', x: 0, y: 1.12, font: { size: 9 } },
-                xaxis: { range: [0, Math.max(1, d.frames - 1)], gridcolor: '#eadfd5' },
-                yaxis: { title: { text: 'close_01' }, range: [-0.05, 1.05], gridcolor: '#eadfd5' },
-                uirevision: `${generation}-${arm}-grip`,
-            }, { responsive: true, displaylogo: false });
+            await Plotly.react(gripChart, gripSeries, sideChartLayout(
+                `${a.name}夹爪`,
+                { title: { text: 'close_01' }, range: [-0.05, 1.05], gridcolor: '#eadfd5' },
+                `${generation}-${arm}-grip`,
+            ), { responsive: true, displaylogo: false });
             gripChart.on('plotly_click', clicked);
         } else {
             gripChart.hidden = true;

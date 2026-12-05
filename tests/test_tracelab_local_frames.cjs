@@ -81,6 +81,9 @@ const trace = (arm, source, axis) => local().find(trace => trace.name === `${arm
     assert.equal(get('.plot-toolbar > b').textContent, '法兰 · state+action');
     assert.equal(get('local-frames').textContent, '法兰坐标轴');
     assert.equal(get('local-frames').disabled, false);
+    assert.equal(get('speed-chart-right').layout.legend.yanchor, 'bottom');
+    assert.equal(get('speed-chart-right').layout.legend.y, 1.02);
+    assert.match(get('speed-chart-right').layout.legend.title.text, /^右臂速度/);
     assert.equal(trace('左臂', 'state', 'X').x[1], 0.05);
     assert.equal(trace('左臂', 'state', 'X').line.dash, 'solid');
     assert.equal(trace('左臂', 'action', 'X').line.dash, 'dash');
@@ -123,5 +126,26 @@ const trace = (arm, source, axis) => local().find(trace => trace.name === `${arm
     await flush();
     assert.equal(get('local-frames').textContent, '局部坐标轴');
     assert.equal(get('.plot-toolbar > b').textContent, 'EE');
-    console.log('local frames: rotation, seeking, missing poses, overlays, visibility and reload passed');
+
+    // 近平面单臂轨迹：窄轴 Y 至少保持最大跨度的 50%，绿轴伸展清晰且不超界，静止占位左臂不把初始视角拉成纯侧视。
+    const planar = {
+        frames: 3, fps: 30, duration: 0.1, episode: 1, warnings: [], videos: [], pose_source: 'state',
+        profile: 'g2', frame_label: '法兰', point_label: '法兰 · state', single_arm: false,
+        left: [[0, 0, 0], [0, 0, 0], [0, 0, 0]],
+        left_speed: [null, 0, 0],
+        left_axes: [identity, identity, identity],
+        right: [[0.5, -0.02, -0.3], [0.7, 0.01, -0.6], [0.9, 0.02, -0.9]],
+        right_speed: [null, 1, 1],
+        right_axes: [identity, identity, identity],
+    };
+    await viewer.load(async () => structuredClone(planar));
+    await flush();
+    const scene = get('plot').layout.scene;
+    const span = axis => scene[`${axis}axis`].range[1] - scene[`${axis}axis`].range[0];
+    const maxSpan = Math.max(span('x'), span('y'), span('z'));
+    assert.ok(span('y') >= maxSpan * 0.5 - 1e-9, `expected Y span >= 0.5*maxSpan, got ${span('y')} vs ${maxSpan}`);
+    const worldY = get('plot').data.find(t => Array.isArray(t.text) && t.text[t.text.length - 1] === 'Y' && t.line?.width === 10);
+    assert.ok(worldY.y[2] > 0.2 && worldY.y[2] <= scene.yaxis.range[1] - 0.05 + 1e-9);
+    assert.ok(scene.camera.eye.x > scene.camera.center.x && scene.camera.eye.y > scene.camera.center.y);
+    console.log('local frames: rotation, seeking, missing poses, overlays, visibility, bounds and reload passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -7,9 +7,9 @@
 set -euo pipefail
 
 # ===== 常用配置（可直接修改，也可由命令行参数覆盖） =====
-DATA_ROOT=""   # 例如: "/data/wholebody/recorded"（留空默认当前目录）
+DATA_ROOT="/home/zijianwang/umi_data_collection/exports"   # 例如: "/data/wholebody/recorded"（留空默认当前目录）
 HOST="0.0.0.0"
-PORT="9090"
+PORT="9099"
 PROFILE=""     # 留空使用 profiles.yaml 的 default_profile
 CONFIG=""      # 留空使用本仓 profiles.yaml
 # ========================================================

@@ -91,6 +91,7 @@ def test_episode_axes_follow_recorded_orientation(pose_dataset, source, renamed)
     data = response.json()
     assert data["point_label"] == f"法兰 · {'state+action' if source == 'both' else source}"
     assert data["frame_label"] == "法兰"
+    assert data["duration"] == pytest.approx(0.1)
     np.testing.assert_allclose(data["left_axes"][0], RZ90.T if source == "action" else IDENTITY)
     np.testing.assert_allclose(data["left_axes"][1], RZ90.T)
     if source != "action":

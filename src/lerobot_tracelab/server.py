@@ -606,8 +606,10 @@ def episode(
         primary_series = decode_arm_series(primary_values, spec, primary_feature, primary_field, fps)
         warnings.extend(_missing_axes_warnings(primary_series, prefix="state " if source == "both" else ""))
 
-        duration = float(timestamps[-1] - timestamps[0]) if len(timestamps) > 1 else 0.0
-        if duration <= 0 and len(timestamps) > 0:
+        # Include the final frame's 1/fps interval so N uniform frames match N/fps video duration.
+        if len(timestamps) > 1 and timestamps[-1] > timestamps[0]:
+            duration = float(timestamps[-1] - timestamps[0]) + 1.0 / fps
+        else:
             duration = len(timestamps) / fps
 
         single_arm = spec.lr_xyz_indices[:3] == spec.lr_xyz_indices[3:]
