@@ -144,14 +144,14 @@ window.createTrajectoryViewer = function () {
 const $ = id => document.getElementById(id);
 const video = $('video'), scrub = $('scrub');
 const videoGrid = $('video-grid'), videoSecondary = $('video-secondary'), videoLabelPrimary = $('video-label-primary');
+const playBtn = $('play-toggle'), prevBtn = $('prev-frame'), nextBtn = $('next-frame'), loopBtn = $('loop-toggle'), fullscreenBtn = $('video-fullscreen');
 // base：主轨迹 traces 下标；actionBase：Both 叠画时 action 轨迹下标（右 6–8，左 9–11）。
 const ARMS = {
-    right: { name: '右臂', color: '#78a6d8', light: '#b8cff0', base: 0, actionBase: 6, actionColor: '#4a7eb0' },
-    left: { name: '左臂', color: '#c88768', light: '#e4ae92', base: 3, actionBase: 9, actionColor: '#a05a3a' },
+    right: { name: '右臂', color: '#91b7f4', dimColor: '#4c658a', light: '#c8defd', base: 0, actionBase: 6, actionColor: '#5eead4', actionDimColor: '#2d7269' },
+    left: { name: '左臂', color: '#f0a673', dimColor: '#865b3f', light: '#ffd2ad', base: 3, actionBase: 9, actionColor: '#5eead4', actionDimColor: '#2d7269' },
 };
 const PLOT_CONFIG = {
-    responsive: true, displaylogo: false, displayModeBar: true, scrollZoom: true,
-    modeBarButtonsToRemove: ['toImage', 'sendDataToCloud', 'tableRotation', 'resetCameraLastSave3d'],
+    responsive: true, displaylogo: false, displayModeBar: false, scrollZoom: true,
 };
 let d = null, cache = {}, ready = false, generation = 0, controller = null;
 let work = Promise.resolve(), pendingFrame = null, rendering = false, lastFrame = -1, clock = null, armView = 'both';
@@ -159,6 +159,7 @@ let rotating = false; // 拖动相机时暂停轨迹 restyle，避免抢 WebGL�
 let homeCamera = null, bounds = null, dragMode = 'turntable';
 let localFrames = [], showLocalFrames = true;
 let secondaryVideos = []; // 副相机 <video>，跟随主视频时间。
+let loopEnabled = false, pendingSeekTime = null, frameClockId = null, frameClockLastMs = 0, virtualTime = 0;
 
 let mediaRelease = null, hasVideo = false;
 // 仅使用大于 0 的有限速度；首帧和全静止序列没有有效统计值。
@@ -175,13 +176,69 @@ function message(text, error = false) {
     $('status').className = error ? 'error' : '';
 }
 
+function isPlaying() {
+    return hasVideo ? (!video.paused && !video.ended) : frameClockId !== null;
+}
+
+function syncPlayUi() {
+    if (!playBtn) return;
+    const playing = ready && isPlaying();
+    playBtn.textContent = playing ? '❚❚' : '▶';
+    playBtn.setAttribute('aria-label', playing ? '暂停' : '播放');
+    playBtn.classList.toggle('active', playing);
+}
+
+function stopFrameClock() {
+    if (frameClockId === null) return;
+    if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frameClockId);
+    frameClockId = null;
+    syncPlayUi();
+}
+
+function startFrameClock() {
+    if (!ready || !d || hasVideo || d.frames <= 1) return;
+    stopFrameClock();
+    const id = generation;
+    const maxTime = (d.frames - 1) / d.fps;
+    if (virtualTime >= maxTime - 1e-4) virtualTime = 0;
+    frameClockLastMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const step = now => {
+        if (!ready || id !== generation || frameClockId === null) return;
+        const t = typeof now === 'number' ? now : Date.now();
+        const dt = Math.min(0.1, Math.max(0, (t - frameClockLastMs) / 1000));
+        frameClockLastMs = t;
+        const rate = Number($('rateSelect')?.value) || 1;
+        virtualTime += dt * rate;
+        if (virtualTime >= maxTime) {
+            if (loopEnabled) {
+                virtualTime = virtualTime % Math.max(maxTime, 1e-3);
+            } else {
+                virtualTime = maxTime;
+                render(d.frames - 1);
+                stopFrameClock();
+                return;
+            }
+        }
+        render(currentFrame(virtualTime));
+        frameClockId = requestAnimationFrame(step);
+    };
+    if (typeof requestAnimationFrame === 'function') {
+        frameClockId = requestAnimationFrame(step);
+        syncPlayUi();
+    }
+}
+
 // 只在图表和视频都准备好时开放控制。
 function enable(value) {
     ready = value;
-    video.controls = value && hasVideo;
-    for (const el of [scrub, $('rateSelect'), $('local-frames'), ...document.querySelectorAll('[data-arm], [data-camera], [data-dragmode]')]) {
-        if (el) el.disabled = !value || (el.id === "rateSelect" && !hasVideo) || (el.id === 'local-frames' && !localFrames.length);
+    video.controls = false;
+    for (const el of [scrub, $('rateSelect'), $('local-frames'), playBtn, prevBtn, nextBtn, loopBtn, fullscreenBtn, ...document.querySelectorAll('[data-arm], [data-camera], [data-dragmode]')]) {
+        if (!el) continue;
+        const blocked = (el.id === 'local-frames' && !localFrames.length)
+            || (el === fullscreenBtn && !hasVideo);
+        el.disabled = !value || blocked;
     }
+    syncPlayUi();
 }
 
 // Plotly 更新串行执行，换数据后旧任务自动失效。
@@ -214,7 +271,7 @@ function loadVideoElement(el, url, signal, label = '视频') {
     });
 }
 
-function clearSecondaryVideos() {
+function clearSecondaryVideos(resetPrimary = true) {
     for (const el of secondaryVideos) {
         el.pause();
         el.removeAttribute('src');
@@ -223,17 +280,35 @@ function clearSecondaryVideos() {
     secondaryVideos = [];
     if (videoSecondary) videoSecondary.replaceChildren();
     if (videoGrid) videoGrid.dataset.count = '1';
-    if (videoLabelPrimary) videoLabelPrimary.textContent = 'camera';
+    if (resetPrimary && videoLabelPrimary) videoLabelPrimary.textContent = 'camera';
 }
 
-function syncSecondaryVideos(time = video.currentTime) {
+function syncSecondaryVideos(time = video.currentTime, force = false) {
     if (!secondaryVideos.length || !Number.isFinite(time)) return;
+    const baseRate = Number($('rateSelect')?.value) || video.playbackRate || 1;
     const slack = d ? Math.max(1 / d.fps, 0.04) : 0.04;
+    const activePlay = !force && ready && hasVideo && !video.paused && !video.ended;
     for (const el of secondaryVideos) {
         if (!Number.isFinite(el.duration) || el.seeking) continue;
-        if (Math.abs(el.currentTime - time) > slack) {
-            try { el.currentTime = Math.min(Math.max(0, time), Math.max(0, el.duration - 1e-3)); } catch {}
+        const drift = time - el.currentTime;
+        const absDrift = Math.abs(drift);
+        if (!activePlay) {
+            if (Math.abs((el.playbackRate || 1) - baseRate) > 0.005) el.playbackRate = baseRate;
+            if (absDrift > slack) {
+                try { el.currentTime = Math.min(Math.max(0, time), Math.max(0, el.duration - 1e-3)); } catch {}
+            }
+            continue;
         }
+        if (absDrift > 0.45) {
+            if (Math.abs((el.playbackRate || 1) - baseRate) > 0.005) el.playbackRate = baseRate;
+            try { el.currentTime = Math.min(Math.max(0, time), Math.max(0, el.duration - 1e-3)); } catch {}
+        } else if (absDrift > 0.06) {
+            const targetRate = baseRate * (drift > 0 ? 1.08 : 0.92);
+            if (Math.abs((el.playbackRate || 1) - targetRate) > 0.005) el.playbackRate = targetRate;
+        } else if (Math.abs((el.playbackRate || 1) - baseRate) > 0.005) {
+            el.playbackRate = baseRate;
+        }
+        if (el.paused && !el.ended) el.play?.().catch?.(() => {});
     }
 }
 
@@ -266,7 +341,7 @@ async function mountVideos(candidate, signal) {
         throw new Error('主相机时长与轨迹不一致，无法同步播放');
     }
     const warnings = Array.isArray(candidate.warnings) ? candidate.warnings : (candidate.warnings = []);
-    clearSecondaryVideos();
+    clearSecondaryVideos(false);
     const secondaries = list.slice(1);
     if (videoGrid) videoGrid.dataset.count = String(1 + secondaries.length);
     for (const item of secondaries) {
@@ -278,8 +353,10 @@ async function mountVideos(candidate, signal) {
         const el = document.createElement('video');
         el.preload = 'metadata';
         el.muted = true;
+        el.loop = loopEnabled;
         el.playsInline = true;
         el.setAttribute('playsinline', '');
+        el.addEventListener('click', () => { if (ready && hasVideo) togglePlay(); });
         cell.append(label, el);
         videoSecondary.append(cell);
         try {
@@ -305,7 +382,7 @@ async function load(provider) {
     const id = ++generation, rate = Number($('rateSelect').value);
     controller?.abort();
     const request = controller = new AbortController();
-    enable(false); video.pause(); pauseSecondaryVideos(); stopClock(); pendingFrame = null;
+    enable(false); video.pause(); pauseSecondaryVideos(); stopClock(); stopFrameClock(); pendingFrame = null; pendingSeekTime = null;
     video.removeAttribute('src'); video.load();
     clearSecondaryVideos();
     if (mediaRelease) { mediaRelease(); mediaRelease = null; }
@@ -320,12 +397,19 @@ async function load(provider) {
         if (id !== generation) return;
         await schedule(async () => { d = candidate; prepare(); await draw(); }, id);
         if (id !== generation) return;
-        lastFrame = -1; scrub.max = d.frames - 1; scrub.value = 0;
+        lastFrame = -1; virtualTime = 0; scrub.max = Math.max(0, d.frames - 1); scrub.value = 0;
         video.playbackRate = rate;
-        for (const el of secondaryVideos) el.playbackRate = rate;
-        $('rateSelect').value = String(rate); enable(true);
+        video.loop = loopEnabled;
+        for (const el of secondaryVideos) {
+            el.playbackRate = rate;
+            el.loop = loopEnabled;
+        }
+        $('rateSelect').value = String(rate);
+        if ($('plot-empty')) $('plot-empty').hidden = true;
+        if ($('total-time')) $('total-time').textContent = `${(Math.max(0, d.frames - 1) / d.fps).toFixed(3)} s`;
+        enable(true);
         $('fps').textContent = `${d.fps} Hz`;
-        syncSecondaryVideos(0);
+        syncSecondaryVideos(0, true);
         render(0);
         const camHint = secondaryVideos.length ? ` · ${1 + secondaryVideos.length} 路相机` : '';
         const taskHint = d.task ? ` · ${d.task}` : '';
@@ -334,6 +418,7 @@ async function load(provider) {
         if (id === generation) {
             enable(false);
             showTaskPrompt('');
+            if ($('plot-empty')) $('plot-empty').hidden = false;
             video.removeAttribute('src'); video.load();
             clearSecondaryVideos();
             if (mediaRelease) { mediaRelease(); mediaRelease = null; }
@@ -363,14 +448,14 @@ function axisTraces(data, bounds = sceneBounds(data)) {
         line: { color, width: 10 }, hoverinfo: 'skip', showlegend: false,
     });
     return [
-        line([e.x0, 0, positiveEnd('x', e.x1)], [0, 0, 0], [0, 0, 0], '#e74c3c', 'X'),
-        line([0, 0, 0], [e.y0, 0, positiveEnd('y', e.y1)], [0, 0, 0], '#2ecc71', 'Y'),
-        line([0, 0, 0], [0, 0, 0], [e.z0, 0, positiveEnd('z', e.z1)], '#3498db', 'Z'),
+        line([e.x0, 0, positiveEnd('x', e.x1)], [0, 0, 0], [0, 0, 0], '#f26d6d', 'X'),
+        line([0, 0, 0], [e.y0, 0, positiveEnd('y', e.y1)], [0, 0, 0], '#52d68a', 'Y'),
+        line([0, 0, 0], [0, 0, 0], [e.z0, 0, positiveEnd('z', e.z1)], '#5aa9f5', 'Z'),
         {
             type: 'scatter3d', mode: 'markers+text', x: [0], y: [0], z: [0],
             text: ['O'], textposition: 'bottom center',
-            textfont: { size: 14, color: '#262421' },
-            marker: { color: '#111', size: 7, line: { color: '#fff', width: 1 } },
+            textfont: { size: 14, color: '#cfe0dc' },
+            marker: { color: '#e1e9e8', size: 6, line: { color: '#101719', width: 1.5 } },
             hovertemplate: 'origin (0, 0, 0)<extra></extra>', showlegend: false,
         },
     ];
@@ -378,9 +463,11 @@ function axisTraces(data, bounds = sceneBounds(data)) {
 
 function axisLayout(bounds) {
     const axis = (title, range) => ({
-        title: { text: title }, range: range.slice(), autorange: false,
-        zeroline: true, zerolinewidth: 2, zerolinecolor: '#9b8b7e',
-        gridcolor: '#e4d9ce', showbackground: true, backgroundcolor: '#f7f1ea',
+        title: { text: title, font: { color: '#9cb5b0', size: 11 } },
+        tickfont: { color: '#7a938f', size: 10 },
+        range: range.slice(), autorange: false,
+        zeroline: true, zerolinewidth: 2, zerolinecolor: '#4c666b',
+        gridcolor: '#253539', showbackground: true, backgroundcolor: '#172326',
         showspikes: false,
     });
     return {
@@ -420,9 +507,19 @@ function prepare() {
         $('local-frames').title = `当前帧${frameLabel === '局部' ? '末端' : frameLabel}坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm`;
     }
     const single = Boolean(d.single_arm);
+    if (single && armView === 'right') armView = 'left';
     for (const id of ['right-x','right-y','right-z','right-v']) $(id).style.display = single ? 'none' : '';
+    if ($('right-readout')) $('right-readout').hidden = single;
+    if ($('legend-right')) $('legend-right').hidden = single;
+    if ($('timeline-legend-right')) $('timeline-legend-right').hidden = single;
+    if ($('timeline-legend-both')) $('timeline-legend-both').hidden = single;
+    if ($('pose-readout-bar')) $('pose-readout-bar').classList.toggle('single-arm', single);
     document.querySelectorAll('[data-arm="right"]').forEach(el => el.style.display = single ? 'none' : '');
     const overlay = hasActionOverlay();
+    if ($('legend-action')) $('legend-action').hidden = !overlay;
+    const primarySourceLabel = overlay ? 'State' : (d.pose_source === 'action' ? 'Action' : d.pose_source === 'state' ? 'State' : '');
+    if ($('legend-left-label')) $('legend-left-label').textContent = primarySourceLabel ? `左臂 ${primarySourceLabel}` : '左臂';
+    if ($('legend-right-label')) $('legend-right-label').textContent = primarySourceLabel ? `右臂 ${primarySourceLabel}` : '右臂';
     for (const arm of Object.keys(ARMS)) {
         const grips = Array.isArray(d[`${arm}_grip`]) ? d[`${arm}_grip`] : null;
         cache[arm] = armSeriesCache(d[arm], d[`${arm}_speed`], grips);
@@ -434,7 +531,7 @@ function prepare() {
     const colors = cache.left.frames.map(i => {
         const l = cache.left.speeds[i] > Math.max((cache.left.stats.median || 0) * .35, 1e-4);
         const r = !single && cache.right.speeds[i] > Math.max((cache.right.stats.median || 0) * .35, 1e-4);
-        return l && r ? '#c78fa7' : l ? '#d39a7b' : r ? '#9ab9df' : '#6b625d';
+        return l && r ? '#b689c7' : l ? '#e39a6c' : r ? '#7caee8' : '#243337';
     });
     const stops = []; let start = 0;
     for (let i = 1; i <= colors.length; i++) if (i === colors.length || colors[i] !== colors[start]) {
@@ -479,7 +576,7 @@ function localFrameTraces(startIndex) {
             localFrames.push({ arm, points: d[key], axes, indices: [index, index + 1, index + 2] });
             const label = `${ARMS[arm].name} ${action ? 'action' : d.pose_source === 'action' ? 'action' : 'state'}`;
             const segments = localFrameSegments(d[key][0], axes[0]);
-            for (const [axis, color] of ['#e74c3c', '#2ecc71', '#3498db'].entries()) {
+            for (const [axis, color] of ['#f26d6d', '#52d68a', '#5aa9f5'].entries()) {
                 result.push({
                     type: 'scatter3d', mode: 'lines+text', ...segments[axis],
                     text: ['', 'XYZ'[axis]], textposition: 'top center',
@@ -507,10 +604,17 @@ async function setCamera(camera) {
     await Plotly.relayout(plot, { 'scene.camera': camera });
 }
 
+function setCameraPresetButtons(name) {
+    for (const button of document.querySelectorAll('[data-camera]')) {
+        button.classList.toggle('active', button.dataset.camera === name);
+    }
+}
+
 async function applyCameraPreset(name) {
     if (!ready || !d) return;
     const camera = name === 'home' ? (homeCamera || trajectoryInitialCamera(d, bounds)) : presetCamera(name, d, bounds || sceneBounds(d));
     homeCamera = homeCamera || trajectoryInitialCamera(d, bounds || sceneBounds(d));
+    setCameraPresetButtons(name);
     await setCamera(camera);
 }
 
@@ -535,40 +639,43 @@ async function draw() {
     plotTraces.push(...axisTraces(d, bounds));
     plotTraces.push(...localFrameTraces(plotTraces.length));
     await Plotly.react(plot, plotTraces, {
-        uirevision: `ee-trajectory-${generation}`, paper_bgcolor: '#fffaf5', font: { color: '#262421' },
-        margin: { l: 0, r: 0, t: 24, b: 0 }, hovermode: 'closest',
+        uirevision: `ee-trajectory-${generation}`, paper_bgcolor: '#131e21', font: { color: '#cfe0dc' },
+        margin: { l: 0, r: 0, t: 0, b: 0 }, hovermode: 'closest',
         scene: {
             aspectmode: 'data', dragmode: dragMode, camera,
             ...axisLayout(bounds),
         },
     }, PLOT_CONFIG);
     plot.on('plotly_click', clicked);
-    plot.on('plotly_doubleclick', () => { if (homeCamera) setCamera(homeCamera); });
+    plot.on('plotly_doubleclick', () => { if (homeCamera) { setCameraPresetButtons('home'); setCamera(homeCamera); } });
     // 拖动过程中也同步，播放与旋转同时发生时不会使用上一次松手的视角。
     plot.on('plotly_relayouting', rememberCamera);
     plot.on('plotly_relayout', rememberCamera);
+    setCameraPresetButtons('home');
     for (const button of document.querySelectorAll('[data-dragmode]')) button.classList.toggle('active', button.dataset.dragmode === dragMode);
     const sideChartLayout = (titleText, yaxis, uirevision) => ({
-        margin: { l: 38, r: 8, t: 10, b: 20 }, autosize: true, paper_bgcolor: '#fffaf5', plot_bgcolor: '#fffaf5',
-        font: { color: '#62584f', size: 9 },
+        margin: { l: 38, r: 8, t: 10, b: 20 }, autosize: true, paper_bgcolor: '#141e21', plot_bgcolor: '#141e21',
+        font: { color: '#869e9a', size: 9 },
         legend: {
-            orientation: 'h', x: 0, y: 1.02, xanchor: 'left', yanchor: 'bottom', font: { size: 9 },
-            title: { text: `${titleText}  `, side: 'left', font: { size: 11, color: '#62584f' } },
+            orientation: 'h', x: 0, y: 1.02, xanchor: 'left', yanchor: 'bottom', font: { size: 9, color: '#9cb5b0' },
+            title: { text: `${titleText}  `, side: 'left', font: { size: 11, color: '#c4d8d2' } },
         },
-        xaxis: { range: [0, Math.max(1, d.frames - 1)], gridcolor: '#eadfd5' },
+        xaxis: { range: [0, Math.max(1, d.frames - 1)], gridcolor: '#223034', zerolinecolor: '#314549' },
         yaxis,
         uirevision,
     });
     for (const arm of Object.keys(ARMS)) {
         const a = ARMS[arm], c = cache[arm], chart = $(`speed-chart-${arm}`), gripChart = $(`grip-chart-${arm}`);
+        const primaryLabel = c.action ? 'State' : (d.pose_source === 'action' ? 'Action' : 'State');
+        const primaryDimColor = c.action ? a.dimColor : '#4b6064';
         const series = [
-            { x: c.frames, y: c.speeds, customdata: c.custom, mode: 'lines', name: '全部', line: { color: '#cfc4bb', width: 1.2 } },
-            { x: [0], y: [null], customdata: [c.custom[0]], mode: 'lines', name: '已播放', line: { color: a.color, width: 2 } },
+            { x: c.frames, y: c.speeds, customdata: c.custom, mode: 'lines', name: primaryLabel, line: { color: primaryDimColor, width: 1.4 } },
+            { x: [0], y: [null], customdata: [c.custom[0]], mode: 'lines', name: `${primaryLabel}已播放`, line: { color: a.color, width: 2.2 } },
         ];
         if (c.action) {
             series.push(
-                { x: c.action.frames, y: c.action.speeds, customdata: c.action.custom, mode: 'lines', name: 'action', line: { color: '#d7cfc7', width: 1.2, dash: 'dot' } },
-                { x: [0], y: [null], customdata: [c.action.custom[0]], mode: 'lines', name: 'action已播放', line: { color: a.actionColor, width: 2, dash: 'dash' } },
+                { x: c.action.frames, y: c.action.speeds, customdata: c.action.custom, mode: 'lines', name: 'Action', line: { color: a.actionDimColor, width: 1.4, dash: 'dot' } },
+                { x: [0], y: [null], customdata: [c.action.custom[0]], mode: 'lines', name: 'Action已播放', line: { color: a.actionColor, width: 2.2, dash: 'dash' } },
             );
         }
         for (const [key, label, dash] of [['median', '中位数', 'dash'], ['mean', '平均数', 'dot']]) if (c.stats[key] !== null) {
@@ -577,30 +684,30 @@ async function draw() {
         chart.removeAllListeners?.('plotly_click');
         await Plotly.react(chart, series, sideChartLayout(
             `${a.name}速度`,
-            { title: { text: 'm/s' }, gridcolor: '#eadfd5' },
+            { title: { text: 'm/s' }, gridcolor: '#223034', zerolinecolor: '#314549' },
             `${generation}-${arm}`,
-        ), { responsive: true, displaylogo: false });
+        ), { responsive: true, displaylogo: false, displayModeBar: false });
         chart.on('plotly_click', clicked);
         gripChart.removeAllListeners?.('plotly_click');
         if (c.grips && c.gripCustom) {
             gripChart.hidden = false;
-            const gripHover = `frame %{customdata[0]} · source %{customdata[1]}<br>t=%{customdata[2]:.3f} s<br>close_01=%{customdata[3]}<extra>${a.name}夹爪</extra>`;
+            const gripHover = `frame %{customdata[0]} · source %{customdata[1]}<br>t=%{customdata[2]:.3f} s<br>close_01=%{customdata[3]}<extra>${a.name} ${primaryLabel} 夹爪</extra>`;
             const gripSeries = [
-                { x: c.frames, y: c.grips, customdata: c.gripCustom, mode: 'lines', name: '全部', line: { color: '#cfc4bb', width: 1.2 }, hovertemplate: gripHover },
-                { x: [0], y: [c.grips[0]], customdata: [c.gripCustom[0]], mode: 'lines', name: '已播放', line: { color: a.color, width: 2 }, hovertemplate: gripHover },
+                { x: c.frames, y: c.grips, customdata: c.gripCustom, mode: 'lines', name: primaryLabel, line: { color: primaryDimColor, width: 1.4 }, hovertemplate: gripHover },
+                { x: [0], y: [c.grips[0]], customdata: [c.gripCustom[0]], mode: 'lines', name: `${primaryLabel}已播放`, line: { color: a.color, width: 2.2 }, hovertemplate: gripHover },
             ];
             if (c.action?.grips && c.action.gripCustom) {
-                const actionHover = `frame %{customdata[0]} · source %{customdata[1]}<br>t=%{customdata[2]:.3f} s<br>close_01=%{customdata[3]}<extra>${a.name} action夹爪</extra>`;
+                const actionHover = `frame %{customdata[0]} · source %{customdata[1]}<br>t=%{customdata[2]:.3f} s<br>close_01=%{customdata[3]}<extra>${a.name} Action 夹爪</extra>`;
                 gripSeries.push(
-                    { x: c.action.frames, y: c.action.grips, customdata: c.action.gripCustom, mode: 'lines', name: 'action', line: { color: '#d7cfc7', width: 1.2, dash: 'dot' }, hovertemplate: actionHover },
-                    { x: [0], y: [c.action.grips[0]], customdata: [c.action.gripCustom[0]], mode: 'lines', name: 'action已播放', line: { color: a.actionColor, width: 2, dash: 'dash' }, hovertemplate: actionHover },
+                    { x: c.action.frames, y: c.action.grips, customdata: c.action.gripCustom, mode: 'lines', name: 'Action', line: { color: a.actionDimColor, width: 1.4, dash: 'dot' }, hovertemplate: actionHover },
+                    { x: [0], y: [c.action.grips[0]], customdata: [c.action.gripCustom[0]], mode: 'lines', name: 'Action已播放', line: { color: a.actionColor, width: 2.2, dash: 'dash' }, hovertemplate: actionHover },
                 );
             }
             await Plotly.react(gripChart, gripSeries, sideChartLayout(
                 `${a.name}夹爪`,
-                { title: { text: 'close_01' }, range: [-0.05, 1.05], gridcolor: '#eadfd5' },
+                { title: { text: 'close_01' }, range: [-0.05, 1.05], gridcolor: '#223034', zerolinecolor: '#314549' },
                 `${generation}-${arm}-grip`,
-            ), { responsive: true, displaylogo: false });
+            ), { responsive: true, displaylogo: false, displayModeBar: false });
             gripChart.on('plotly_click', clicked);
         } else {
             gripChart.hidden = true;
@@ -695,6 +802,9 @@ function render(frame) {
 
 // 坐标轴和相机保持原样，仅切换图层可见性。
 async function applyArmView() {
+    for (const button of document.querySelectorAll('[data-arm]')) {
+        button.classList.toggle('active', button.dataset.arm === armView);
+    }
     for (const [arm, a] of Object.entries(ARMS)) {
         const visible = !d.single_arm || arm !== 'right' ? (armView === 'both' || armView === arm) : false;
         const indices = [a.base, a.base + 1, a.base + 2];
@@ -709,22 +819,71 @@ function setArmView(mode) {
 }
 function setRate(rate) {
     if (!ready) return;
-    video.playbackRate = rate;
-    for (const el of secondaryVideos) el.playbackRate = rate;
+    if (hasVideo) {
+        video.playbackRate = rate;
+        for (const el of secondaryVideos) el.playbackRate = rate;
+    }
 }
 
 // 按视频帧区间取整；微小容差抵消 MP4 时间戳舍入。
 function currentFrame(time = video.currentTime) { return Math.max(0, Math.min(d.frames - 1, Math.floor(time * d.fps + 1e-4))); }
+function applyVideoSeek(time) {
+    if (video.seeking) {
+        pendingSeekTime = time;
+        return;
+    }
+    pendingSeekTime = null;
+    video.currentTime = time;
+    syncSecondaryVideos(time, true);
+}
 function seek(frame) {
-    if (!ready) return;
+    if (!ready || !d) return;
     const index = Math.max(0, Math.min(d.frames - 1, frame));
+    virtualTime = index / d.fps;
     if (!hasVideo) {
         render(index);
         return;
     }
     const time = (index + .001) / d.fps;
-    video.currentTime = time;
-    syncSecondaryVideos(time);
+    applyVideoSeek(time);
+}
+async function togglePlay() {
+    if (!ready || !d) return;
+    if (!hasVideo) {
+        if (frameClockId !== null) stopFrameClock();
+        else startFrameClock();
+        return;
+    }
+    try {
+        if (video.paused || video.ended) {
+            if (video.ended || lastFrame >= d.frames - 1) {
+                pendingSeekTime = null;
+                video.currentTime = 0;
+                syncSecondaryVideos(0, true);
+            }
+            await video.play();
+        } else {
+            video.pause();
+        }
+    } catch {
+        message('无法播放视频，请重试', true);
+    }
+}
+function stepFrame(delta) {
+    if (!ready || !d) return;
+    if (hasVideo && !video.paused) video.pause();
+    if (!hasVideo && frameClockId !== null) stopFrameClock();
+    const base = lastFrame >= 0 ? lastFrame : Number(scrub.value) || 0;
+    seek(base + delta);
+}
+function toggleLoop() {
+    loopEnabled = !loopEnabled;
+    video.loop = loopEnabled;
+    for (const el of secondaryVideos) el.loop = loopEnabled;
+    if (loopBtn) {
+        loopBtn.setAttribute('aria-pressed', String(loopEnabled));
+        loopBtn.classList.toggle('active', loopEnabled);
+    }
 }
 function stopClock() {
     if (clock === null) return;
@@ -756,12 +915,16 @@ function resizer(id, parent, axis, initial, min, max, update) {
     handle.addEventListener('pointerdown', e => {
         if (e.button !== 0) return;
         pointer = e.pointerId; origin = axis === 'x' ? e.clientX : e.clientY; start = ratio;
+        handle.classList.toggle('dragging', true);
         handle.setPointerCapture(pointer); e.preventDefault();
     });
     handle.addEventListener('pointermove', e => {
         if (pointer === e.pointerId) set(start + ((axis === 'x' ? e.clientX : e.clientY) - origin) / Math.max(1, axis === 'x' ? parent.clientWidth : parent.clientHeight));
     });
-    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(name, () => { pointer = null; });
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) handle.addEventListener(name, () => {
+        pointer = null;
+        handle.classList.toggle('dragging', false);
+    });
     handle.addEventListener('dblclick', () => set(initial));
     handle.addEventListener('keydown', e => {
         const minus = axis === 'x' ? 'ArrowLeft' : 'ArrowUp', plus = axis === 'x' ? 'ArrowRight' : 'ArrowDown';
@@ -771,39 +934,65 @@ function resizer(id, parent, axis, initial, min, max, update) {
 
 
 enable(false);
-    video.addEventListener('play', () => { playSecondaryVideos(); startClock(); });
+    video.addEventListener('play', () => { playSecondaryVideos(); startClock(); syncPlayUi(); });
     for (const name of ['pause', 'ended']) video.addEventListener(name, () => {
         pauseSecondaryVideos();
         stopClock();
-        if (ready && !video.seeking) { syncSecondaryVideos(); render(currentFrame()); }
+        syncPlayUi();
+        if (ready && !video.seeking) { syncSecondaryVideos(video.currentTime, true); render(currentFrame()); }
     });
     video.addEventListener('seeked', () => {
         if (!ready) return;
-        syncSecondaryVideos();
+        if (pendingSeekTime !== null) {
+            const next = pendingSeekTime;
+            pendingSeekTime = null;
+            applyVideoSeek(next);
+            return;
+        }
+        syncSecondaryVideos(video.currentTime, true);
         render(currentFrame());
         startClock();
     });
     video.addEventListener('timeupdate', () => {
         if (!ready || video.seeking) return;
         if (video.paused || !video.requestVideoFrameCallback) {
-            syncSecondaryVideos();
+            syncSecondaryVideos(video.currentTime, video.paused);
             render(currentFrame());
         }
     });
-    video.addEventListener('error', () => { if (ready) { enable(false); video.pause(); pauseSecondaryVideos(); stopClock(); message('视频播放失败，请重新加载 episode', true); } });
+    video.addEventListener('click', () => { if (ready && hasVideo) togglePlay(); });
+    video.addEventListener('error', () => { if (ready) { enable(false); video.pause(); pauseSecondaryVideos(); stopClock(); stopFrameClock(); message('视频播放失败，请重新加载 episode', true); } });
     video.addEventListener('ratechange', () => {
         if (!ready) return;
         $('rateSelect').value = String(video.playbackRate);
         for (const el of secondaryVideos) el.playbackRate = video.playbackRate;
     });
     scrub.addEventListener('input', () => seek(Number(scrub.value)));
+    playBtn?.addEventListener('click', () => togglePlay());
+    prevBtn?.addEventListener('click', () => stepFrame(-1));
+    nextBtn?.addEventListener('click', () => stepFrame(1));
+    loopBtn?.addEventListener('click', () => toggleLoop());
+    fullscreenBtn?.addEventListener('click', () => {
+        if (!ready || !hasVideo) return;
+        const target = video.closest?.('.video-cell-primary') || video;
+        if (document.fullscreenElement) document.exitFullscreen?.().catch?.(() => {});
+        else target.requestFullscreen?.().catch?.(() => {});
+    });
+    document.addEventListener('fullscreenchange', () => {
+        if (fullscreenBtn) fullscreenBtn.textContent = document.fullscreenElement ? '退出' : '全屏';
+    });
     document.addEventListener('keydown', async e => {
-        if (document.querySelector('dialog[open]') || !ready || e.repeat || e.target.closest('input, select, textarea, button, [contenteditable="true"], [role="separator"]')) return;
-        if (e.code === 'Space' && hasVideo) {
+        if (document.querySelector('dialog[open]') || !ready || e.target.closest('input, select, textarea, [contenteditable="true"], [role="separator"]')) return;
+        const onButton = Boolean(e.target.closest('button'));
+        if (e.code === 'Space') {
+            if (onButton || e.repeat) return;
             e.preventDefault();
-            try { video.paused ? await video.play() : video.pause(); } catch { message('无法播放视频，请重试', true); }
+            await togglePlay();
             return;
         }
+        if (e.key === 'ArrowLeft') { e.preventDefault(); stepFrame(e.shiftKey ? -10 : -1); return; }
+        if (e.key === 'ArrowRight') { e.preventDefault(); stepFrame(e.shiftKey ? 10 : 1); return; }
+        if (e.repeat) return;
         if (e.key === 'r' || e.key === 'R') { e.preventDefault(); schedule(() => applyCameraPreset('home')).catch(() => {}); }
         if (e.key === '1') { e.preventDefault(); schedule(() => applyCameraPreset('home')).catch(() => {}); }
         if (e.key === '2') { e.preventDefault(); schedule(() => applyCameraPreset('top')).catch(() => {}); }
@@ -824,7 +1013,7 @@ enable(false);
         }, 100);
     });
     for (const id of ['plot', 'speed-chart-left', 'speed-chart-right', 'grip-chart-left', 'grip-chart-right']) observer.observe($(id));
-    window.addEventListener('pagehide', () => { if (mediaRelease) mediaRelease(); controller?.abort(); stopClock(); observer.disconnect(); clearTimeout(timer); });
+    window.addEventListener('pagehide', () => { if (mediaRelease) mediaRelease(); controller?.abort(); stopClock(); stopFrameClock(); observer.disconnect(); clearTimeout(timer); });
 
 for (const button of document.querySelectorAll('[data-arm]')) button.addEventListener('click', () => setArmView(button.dataset.arm));
 for (const button of document.querySelectorAll('[data-camera]')) button.addEventListener('click', () => schedule(() => applyCameraPreset(button.dataset.camera)).catch(() => {}));

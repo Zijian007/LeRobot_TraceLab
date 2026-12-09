@@ -4,17 +4,54 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>LeRobot TraceLab</title>
-    <link rel="icon" href="data:,">
+    <meta name="theme-color" content="#101719">
+    <title>LeRobot TraceLab · 轨迹质检工作台</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='10' fill='%23141f22'/%3E%3Cpath d='M9 13h11M14.5 13v15M23 13v15h8' fill='none' stroke='%238ee3bf' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
     <script src="assets/plotly.min.js" defer></script>
     <script src="assets/viewer-core.js" defer></script>
     <link rel="stylesheet" href="assets/viewer.css">
 </head>
 
 <body>
-    <header><b>LeRobot TraceLab</b><label for="profile">类别</label><select id="profile" aria-label="机器人类别" disabled></select><label for="pose-source" id="pose-source-label">轨迹</label><select id="pose-source" aria-label="轨迹来源（state / action）" disabled><option value="state">State</option><option value="action">Action</option><option value="both">Both</option></select><b>数据集目录</b><input id="path"
-            placeholder="/path/to/lerobot_v21" aria-label="数据集总目录"><button type="button" id="pick-scene" class="secondary" disabled onclick="openScenePicker()">选场景</button><label>Episode</label><span class="episode-stepper"><input id="episode-index" type="number" min="0" step="1" value="0" aria-label="episode 序号"><span class="episode-arrows" role="group" aria-label="切换 Episode"><button type="button" id="episode-up" class="episode-arrow" title="下一集（序号 +1）" disabled onclick="stepEpisode(1)">▲</button><button type="button" id="episode-down" class="episode-arrow" title="上一集（序号 −1）" disabled onclick="stepEpisode(-1)">▼</button></span></span><button type="button" id="pick-episode" class="secondary" disabled onclick="openEpisodePicker()">选 Episode</button><button
-            id="load-button" disabled onclick="loadEpisode()">加载</button><button type="button" id="delete-episode" class="danger" disabled onclick="openDeleteConfirm()">删除</button><button id="edit-custom-config" hidden onclick="toggleConfig()">编辑配置</button><span id="status" role="status" aria-live="polite"></span></header>
+    <header class="app-header">
+        <div class="brand">
+            <span class="brand-mark">TL</span>
+            <span class="brand-name"><b>TraceLab</b><span>LeRobot v2.1</span></span>
+        </div>
+        <div class="header-group">
+            <label for="profile">类别</label>
+            <select id="profile" aria-label="机器人类别" disabled></select>
+            <label for="pose-source" id="pose-source-label">轨迹</label>
+            <select id="pose-source" aria-label="轨迹来源（state / action）" disabled>
+                <option value="state">State</option>
+                <option value="action">Action</option>
+                <option value="both">Both</option>
+            </select>
+        </div>
+        <div class="header-group header-path-group">
+            <label for="path">数据集</label>
+            <input id="path" placeholder="/path/to/lerobot_v21" aria-label="数据集总目录">
+            <button type="button" id="pick-scene" class="secondary" disabled onclick="openScenePicker()">选场景</button>
+        </div>
+        <div class="header-group">
+            <label for="episode-index">Ep</label>
+            <span class="episode-stepper">
+                <input id="episode-index" type="number" min="0" step="1" value="0" aria-label="episode 序号">
+                <span class="episode-arrows" role="group" aria-label="切换 Episode">
+                    <button type="button" id="episode-up" class="episode-arrow" title="下一集（序号 +1，快捷键 ]）" disabled onclick="stepEpisode(1)">▲</button>
+                    <button type="button" id="episode-down" class="episode-arrow" title="上一集（序号 −1，快捷键 [）" disabled onclick="stepEpisode(-1)">▼</button>
+                </span>
+            </span>
+            <button type="button" id="pick-episode" class="secondary" disabled onclick="openEpisodePicker()">列表</button>
+        </div>
+        <div class="header-actions">
+            <button type="button" id="load-button" class="primary" disabled onclick="loadEpisode()">加载</button>
+            <button type="button" id="delete-episode" class="danger" disabled onclick="openDeleteConfirm()">删除</button>
+            <button type="button" id="edit-custom-config" class="secondary" hidden onclick="toggleConfig()">编辑配置</button>
+            <button type="button" id="help-button" class="quiet-button" title="快捷键与操作说明" onclick="$('help-dialog').showModal()">说明 <kbd>?</kbd></button>
+        </div>
+        <span id="status" role="status" aria-live="polite"></span>
+    </header>
     <div id="scene-overview" class="scene-overview" hidden>
         <span class="task-label">场景</span>
         <div class="scene-overview-body">
@@ -47,40 +84,109 @@
         </div>
         <p id="delete-status" class="scene-empty" role="status"></p>
     </dialog>
-    <dialog id="config-box" class="config-box"><b>自定义类别配置</b><p style="font-size:12px;color:#62584f">配置仅保存在当前浏览器，不会改动 profiles.yaml。数组必须填写 6 个数字，前 3 个是左臂 XYZ，后 3 个是右臂 XYZ。</p><table style="width:100%;font-size:12px;margin:10px 0 14px;border-collapse:collapse"><tr><th style="text-align:left">参数</th><th style="text-align:left">填写说明</th></tr><tr><td>video_key</td><td>主相机（时钟源），例如 observation.images.head_color</td></tr><tr><td>video_keys</td><td>可选多路，逗号分隔；第一路应与 video_key 一致</td></tr><tr><td>arms_key</td><td>Parquet 中的位置或状态字段名称</td></tr><tr><td>lr_xyz_indices</td><td>6 个索引，例如 0,1,2,10,11,12</td></tr><tr><td>lr_xyz_direction</td><td>6 个方向系数，只能填写 1 或 -1</td></tr></table><div class="config-grid">
-        <label for="cfg-video">video_key</label><input id="cfg-video"><label for="cfg-arms">arms_key</label><input id="cfg-arms">
-        <label for="cfg-videos">video_keys<br>（可选）</label><input id="cfg-videos" placeholder="完整视频键名，逗号分隔" style="grid-column:2/-1">
-        <label for="cfg-indices">lr_xyz_indices</label><input id="cfg-indices" placeholder="0,1,2,10,11,12"><label for="cfg-direction">lr_xyz_direction</label><input id="cfg-direction" placeholder="1,1,1,1,1,1">
-        <label for="cfg-offset">位置偏移<br>（可选，米）</label><input id="cfg-offset" placeholder="留空为 0；左 XYZ、右 XYZ">
-        <label for="cfg-grip-offset">夹爪局部偏移<br>（可选，米）</label><input id="cfg-grip-offset" placeholder="留空显示原 EE；左 XYZ、右 XYZ">
-        <p style="grid-column:1/-1">位置偏移在方向变换后相加，夹爪局部偏移随姿态旋转。预设类别请在 profiles.yaml 中维护。</p>
-        <span></span><button type="button" onclick="saveProfileConfig()">保存配置</button><button type="button" onclick="$('config-box').close()">取消</button><span id="config-status" role="status"></span>
-    </div></dialog>
+    <dialog id="config-box" class="config-box">
+        <div class="scene-box-head"><b>自定义类别配置</b><button type="button" class="secondary" onclick="$('config-box').close()">关闭</button></div>
+        <p class="scene-box-hint">配置仅保存在当前浏览器，不会改动 <code>profiles.yaml</code>。数组必须填写 6 个数字，前 3 个是左臂 XYZ，后 3 个是右臂 XYZ。</p>
+        <table class="config-help-table">
+            <tr><th>参数</th><th>填写说明</th></tr>
+            <tr><td>video_key</td><td>主相机（时钟源），例如 observation.images.head_color</td></tr>
+            <tr><td>video_keys</td><td>可选多路，逗号分隔；第一路应与 video_key 一致</td></tr>
+            <tr><td>arms_key</td><td>Parquet 中的位置或状态字段名称</td></tr>
+            <tr><td>lr_xyz_indices</td><td>6 个索引，例如 0,1,2,10,11,12</td></tr>
+            <tr><td>lr_xyz_direction</td><td>6 个方向系数，只能填写 1 或 -1</td></tr>
+        </table>
+        <div class="config-grid">
+            <label for="cfg-video">video_key</label><input id="cfg-video"><label for="cfg-arms">arms_key</label><input id="cfg-arms">
+            <label for="cfg-videos">video_keys<br>（可选）</label><input id="cfg-videos" placeholder="完整视频键名，逗号分隔" style="grid-column:2/-1">
+            <label for="cfg-indices">lr_xyz_indices</label><input id="cfg-indices" placeholder="0,1,2,10,11,12"><label for="cfg-direction">lr_xyz_direction</label><input id="cfg-direction" placeholder="1,1,1,1,1,1">
+            <label for="cfg-offset">位置偏移<br>（可选，米）</label><input id="cfg-offset" placeholder="留空为 0；左 XYZ、右 XYZ">
+            <label for="cfg-grip-offset">夹爪局部偏移<br>（可选，米）</label><input id="cfg-grip-offset" placeholder="留空显示原 EE；左 XYZ、右 XYZ">
+            <p style="grid-column:1/-1">位置偏移在方向变换后相加，夹爪局部偏移随姿态旋转。预设类别请在 profiles.yaml 中维护。</p>
+            <span></span><button type="button" class="primary" onclick="saveProfileConfig()">保存配置</button><button type="button" class="secondary" onclick="$('config-box').close()">取消</button><span id="config-status" role="status"></span>
+        </div>
+    </dialog>
+    <dialog id="help-dialog" class="scene-box">
+        <div class="scene-box-head"><h2>快捷键与操作说明</h2><button type="button" class="secondary" onclick="$('help-dialog').close()">关闭</button></div>
+        <p class="scene-box-hint">同步检视 LeRobot v2.1 的三维末端轨迹、局部姿态坐标轴、多路相机视频与速度/夹爪曲线。</p>
+        <dl class="shortcuts">
+            <dt>空格</dt><dd>播放 / 暂停</dd>
+            <dt>← / →</dt><dd>上一帧 / 下一帧（按住 Shift 跳 10 帧）</dd>
+            <dt>[ / ]</dt><dd>切换上一集 / 下一集 Episode</dd>
+            <dt>R / 1</dt><dd>复位默认透视视角</dd>
+            <dt>2 / 3 / 4</dt><dd>俯视 / 正视 / 侧视</dd>
+            <dt>左键拖动</dt><dd>旋转三维轨迹（可切换转盘 / 轨道）</dd>
+            <dt>右键拖动</dt><dd>平移三维视图</dd>
+            <dt>滚轮 / 双击</dt><dd>缩放视图 / 复位视角</dd>
+            <dt>点击轨迹或曲线</dt><dd>跳转到对应帧</dd>
+        </dl>
+        <p class="scene-box-hint" style="margin-bottom:0">局部坐标轴红、绿、蓝分别表示 X、Y、Z（各长 5 cm）；拖动面板分隔条可调整 3D/视频与曲线比例，双击分隔条恢复默认。</p>
+    </dialog>
     <main class="layout">
-        <section class="panel">
+        <section class="panel trajectory-panel">
             <div class="plot-toolbar">
+                <span class="panel-dot" aria-hidden="true"></span>
                 <b>EE</b>
-                <div class="plot-readout"><span class="readout-title left-label">左臂</span><span id="left-x">—</span><span id="left-y">—</span><span id="left-z">—</span><span id="left-v">—</span><span class="readout-title">右臂</span><span id="right-x">—</span><span id="right-y">—</span><span id="right-z">—</span><span id="right-v">—</span></div>
-                <button data-arm="left" disabled>左臂</button><button data-arm="right" disabled>右臂</button><button data-arm="both" disabled>同时</button>
-                <button id="local-frames" class="active" aria-pressed="true" disabled title="当前帧末端坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm">局部坐标轴</button>
-                <span class="toolbar-sep" aria-hidden="true"></span>
-                <button data-camera="home" disabled title="复位视角 (R / 1)">复位</button>
-                <button data-camera="top" disabled title="俯视 XY (2)">俯视</button>
-                <button data-camera="front" disabled title="正视 (3)">正视</button>
-                <button data-camera="side" disabled title="侧视 (4)">侧视</button>
-                <span class="toolbar-sep" aria-hidden="true"></span>
-                <button data-dragmode="turntable" class="active" disabled title="转盘：保持 Z 向上">转盘</button>
-                <button data-dragmode="orbit" disabled title="自由轨道旋转">轨道</button>
-                <span class="camera-hint" title="左键旋转 · 右键平移 · 滚轮缩放 · 双击复位">左键转 · 右键移 · 滚轮缩放</span>
+                <span class="panel-badge">3D</span>
+                <div class="plot-toolbar-right">
+                    <div class="segmented" role="group" aria-label="显示手臂">
+                        <button type="button" data-arm="left" disabled>左臂</button>
+                        <button type="button" data-arm="right" disabled>右臂</button>
+                        <button type="button" data-arm="both" class="active" disabled>同时</button>
+                    </div>
+                </div>
             </div>
-            <div id="plot"></div>
+            <div class="plot-stage">
+                <div id="plot"></div>
+                <div class="plot-empty" id="plot-empty">
+                    <span>↗</span>
+                    <strong>选择数据集与 Episode 开始检视</strong>
+                    <p>支持 3D 轨迹、局部坐标轴、State/Action 对比与多路同步视频</p>
+                </div>
+                <div class="scene-toolbar" role="group" aria-label="三维视角">
+                    <button type="button" data-camera="home" class="active" disabled title="复位视角 (R / 1)">透视</button>
+                    <button type="button" data-camera="top" disabled title="俯视 XY (2)">俯视</button>
+                    <button type="button" data-camera="front" disabled title="正视 (3)">正视</button>
+                    <button type="button" data-camera="side" disabled title="侧视 (4)">侧视</button>
+                </div>
+                <div class="scene-top-right">
+                    <button type="button" id="local-frames" class="scene-chip active" aria-pressed="true" disabled title="当前帧末端坐标轴：X 红、Y 绿、Z 蓝，各长 5 cm">局部坐标轴</button>
+                    <div class="segmented" role="group" aria-label="旋转模式">
+                        <button type="button" data-dragmode="turntable" class="active" disabled title="转盘：保持 Z 向上">转盘</button>
+                        <button type="button" data-dragmode="orbit" disabled title="自由轨道旋转">轨道</button>
+                    </div>
+                </div>
+                <div class="scene-legend">
+                    <span><i class="legend-dot left"></i><span id="legend-left-label">左臂</span></span>
+                    <span id="legend-right"><i class="legend-dot right"></i><span id="legend-right-label">右臂</span></span>
+                    <span id="legend-action" hidden><i class="legend-dot action"></i>Action 虚线</span>
+                    <span>单位 m · Z ↑</span>
+                </div>
+                <div class="scene-hint">左键旋转 · 右键平移 · 滚轮缩放 · 双击复位 · 点击轨迹跳转</div>
+            </div>
+            <div class="pose-readout-bar" id="pose-readout-bar">
+                <div class="arm-readout" id="left-readout">
+                    <span class="readout-title left-label">左臂</span>
+                    <div class="readout-cell"><small>X m</small><span id="left-x">—</span></div>
+                    <div class="readout-cell"><small>Y m</small><span id="left-y">—</span></div>
+                    <div class="readout-cell"><small>Z m</small><span id="left-z">—</span></div>
+                    <div class="readout-cell"><small>V m/s</small><span id="left-v">—</span></div>
+                </div>
+                <div class="arm-readout" id="right-readout">
+                    <span class="readout-title">右臂</span>
+                    <div class="readout-cell"><small>X m</small><span id="right-x">—</span></div>
+                    <div class="readout-cell"><small>Y m</small><span id="right-y">—</span></div>
+                    <div class="readout-cell"><small>Z m</small><span id="right-z">—</span></div>
+                    <div class="readout-cell"><small>V m/s</small><span id="right-v">—</span></div>
+                </div>
+            </div>
         </section>
-        <div id="column-resizer" class="column-resizer" role="separator" tabindex="0" aria-label="调整轨迹与视频宽度" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="62" title="拖动调整轨迹与视频宽度"></div>
+        <div id="column-resizer" class="column-resizer" role="separator" tabindex="0" aria-label="调整轨迹与视频宽度" aria-orientation="vertical" aria-valuemin="30" aria-valuemax="70" aria-valuenow="62" title="拖动调整轨迹与视频宽度；双击恢复"></div>
         <section class="panel video-panel">
             <div id="video-grid" class="video-grid" data-count="1">
                 <div class="video-cell video-cell-primary">
                     <span class="video-label" id="video-label-primary">camera</span>
-                    <video id="video" controls preload="metadata"></video>
+                    <button type="button" id="video-fullscreen" class="video-fullscreen-btn" title="全屏主视频" disabled>全屏</button>
+                    <video id="video" playsinline preload="metadata"></video>
                 </div>
                 <div id="video-secondary" class="video-secondary"></div>
             </div>
@@ -97,19 +203,50 @@
             </div>
         </section>
     </main>
-    <section class="timeline-bar">
-        <div class="timeline-row"><div class="timeline-meta"><span id="frame" class="timeline-pill">0 / —</span><span id="time" class="timeline-pill">0.000 s</span><span id="fps" class="timeline-pill">—</span></div>
-            <div id="timeline-track" class="timeline-track"><input id="scrub" aria-label="播放帧" type="range" min="0" max="1" step="1"
-                    value="0"></div>
-            <div class="speed-control"><span>速度</span><select id="rateSelect" aria-label="播放倍速">
-                    <option value=".5">0.5×</option>
-                    <option value=".75">0.75×</option>
+    <section class="timeline-bar" aria-label="统一回放控制">
+        <div class="timeline-row">
+            <div class="transport">
+                <button type="button" id="prev-frame" class="icon-button" aria-label="上一帧" title="上一帧（←）" disabled>Ⅰ‹</button>
+                <button type="button" id="play-toggle" class="play-button" aria-label="播放" title="播放 / 暂停（空格）" disabled>▶</button>
+                <button type="button" id="next-frame" class="icon-button" aria-label="下一帧" title="下一帧（→）" disabled>›Ⅰ</button>
+            </div>
+            <div class="time-display">
+                <strong id="time">0.000 s</strong>
+                <span class="time-sep">/</span>
+                <span id="total-time">0.000 s</span>
+            </div>
+            <div class="timeline-wrap">
+                <div id="timeline-track" class="timeline-track" title="双臂运动活跃度：橙=左臂运动 · 蓝=右臂运动 · 紫=双臂同时 · 灰=静止/停顿">
+                    <input id="scrub" aria-label="播放帧" type="range" min="0" max="1" step="1" value="0" disabled>
+                </div>
+                <div class="timeline-labels">
+                    <div class="timeline-meta-inline">
+                        <span id="frame" class="timeline-pill">frame 0 / —</span>
+                        <span id="fps" class="timeline-pill fps-pill">—</span>
+                        <span class="timeline-legend" aria-label="进度条颜色含义">
+                            <span><i class="swatch left"></i>左臂</span>
+                            <span id="timeline-legend-right"><i class="swatch right"></i>右臂</span>
+                            <span id="timeline-legend-both"><i class="swatch both"></i>双臂</span>
+                            <span><i class="swatch idle"></i>静止</span>
+                        </span>
+                    </div>
+                    <span class="timeline-hint">空格 播放/暂停 · ←/→ 逐帧 · [ / ] 切集 · ? 说明</span>
+                </div>
+            </div>
+            <div class="playback-options">
+                <label for="rateSelect">倍速</label>
+                <select id="rateSelect" aria-label="播放倍速" disabled>
+                    <option value="0.25">0.25×</option>
+                    <option value="0.5">0.5×</option>
+                    <option value="0.75">0.75×</option>
                     <option value="1" selected>1×</option>
                     <option value="1.25">1.25×</option>
                     <option value="1.5">1.5×</option>
                     <option value="2">2×</option>
                     <option value="4">4×</option>
-                </select></div>
+                </select>
+                <button type="button" id="loop-toggle" class="icon-button" aria-pressed="false" title="循环播放" aria-label="循环播放" disabled>↻</button>
+            </div>
         </div>
     </section>
     <script>
@@ -481,6 +618,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('pose-source').addEventListener('change', () => {
         try { localStorage.setItem('tracelab-pose-source', $('pose-source').value); } catch {}
         if ($('path').value) loadEpisode();
+    });
+    document.addEventListener('keydown', e => {
+        if (document.querySelector('dialog[open]') || e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.target.closest('input, select, textarea, [contenteditable="true"], [role="separator"]')) return;
+        if (e.key === '?' || (e.key === '/' && e.shiftKey)) { e.preventDefault(); $('help-dialog')?.showModal(); return; }
+        if (e.key === '[' && !$('episode-down').disabled) { e.preventDefault(); stepEpisode(-1); return; }
+        if (e.key === ']' && !$('episode-up').disabled) { e.preventDefault(); stepEpisode(1); }
     });
     if ($('path').value) loadEpisode();
 });

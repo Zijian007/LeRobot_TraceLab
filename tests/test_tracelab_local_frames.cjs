@@ -4,14 +4,19 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const listeners = new WeakMap();
+const createdVideos = [];
 function element(id = '', dataset = {}) {
     const events = new Map();
     const el = {
         id, dataset, style: { setProperty() {} }, value: id === 'rateSelect' ? '1' : '0',
-        classList: { toggle() {} }, paused: true, currentTime: 0,
-        setAttribute(name, value) { this[name] = value; }, removeAttribute() {},
-        pause() { this.paused = true; }, load() {}, replaceChildren() {}, append() {},
-        addEventListener(name, fn) { events.set(name, fn); }, on(name, fn) { events.set(name, fn); },
+        classList: { toggle() {} }, paused: true, currentTime: 0, duration: 0.1,
+        setAttribute(name, value) { this[name] = value; }, removeAttribute(name) { delete this[name]; },
+        pause() { this.paused = true; },
+        load() { if (this.src) setImmediate(() => events.get('loadedmetadata')?.()); },
+        replaceChildren() {}, append() {}, remove() {},
+        addEventListener(name, fn) { events.set(name, fn); },
+        removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); },
+        on(name, fn) { events.set(name, fn); },
         removeAllListeners() {}, removeListener() {},
         getBoundingClientRect() { return { width: 500, height: 300 }; },
     };
@@ -24,15 +29,32 @@ const get = id => {
     return elements.get(id);
 };
 const armButtons = ['left', 'right', 'both'].map(arm => element('', { arm }));
+const cameraButtons = ['home', 'top', 'front', 'side'].map(camera => element('', { camera }));
 const root = path.join(__dirname, '../src/lerobot_tracelab/static');
 const context = vm.createContext({
     window: { addEventListener() {} },
     document: {
         getElementById: get,
         querySelector: selector => selector === 'dialog[open]' ? null : get(selector),
-        querySelectorAll: selector => selector.includes('data-arm')
-            ? armButtons.filter(button => !selector.includes('="right"') || button.dataset.arm === 'right') : [],
+        querySelectorAll: selector => {
+            if (selector.includes('data-arm') && !selector.includes('data-camera')) {
+                return armButtons.filter(button => !selector.includes('="right"') || button.dataset.arm === 'right');
+            }
+            if (selector.includes('data-camera') && !selector.includes('data-arm')) {
+                return cameraButtons;
+            }
+            if (selector.includes('data-arm') && selector.includes('data-camera')) {
+                return [...armButtons, ...cameraButtons];
+            }
+            return [];
+        },
         addEventListener() {},
+        createElement(tag) {
+            const el = element();
+            el.tagName = tag.toUpperCase();
+            if (tag === 'video') createdVideos.push(el);
+            return el;
+        },
     },
     Plotly: {
         async react(el, traces, layout) { el.data = traces; el.layout = layout; },
@@ -84,6 +106,16 @@ const trace = (arm, source, axis) => local().find(trace => trace.name === `${arm
     assert.equal(get('speed-chart-right').layout.legend.yanchor, 'bottom');
     assert.equal(get('speed-chart-right').layout.legend.y, 1.02);
     assert.match(get('speed-chart-right').layout.legend.title.text, /^右臂速度/);
+    assert.deepEqual(
+        Array.from(get('speed-chart-right').data.slice(0, 4), item => item.name),
+        ['State', 'State已播放', 'Action', 'Action已播放'],
+    );
+    assert.equal(get('speed-chart-right').data[1].line.color, '#91b7f4');
+    assert.equal(get('speed-chart-right').data[3].line.color, '#5eead4');
+    assert.notEqual(get('speed-chart-right').data[0].line.color, get('speed-chart-right').data[2].line.color);
+    assert.equal(get('legend-left-label').textContent, '左臂 State');
+    assert.equal(get('legend-right-label').textContent, '右臂 State');
+    assert.equal(get('legend-action').hidden, false);
     assert.equal(trace('左臂', 'state', 'X').x[1], 0.05);
     assert.equal(trace('左臂', 'state', 'X').line.dash, 'solid');
     assert.equal(trace('左臂', 'action', 'X').line.dash, 'dash');
@@ -147,5 +179,51 @@ const trace = (arm, source, axis) => local().find(trace => trace.name === `${arm
     const worldY = get('plot').data.find(t => Array.isArray(t.text) && t.text[t.text.length - 1] === 'Y' && t.line?.width === 10);
     assert.ok(worldY.y[2] > 0.2 && worldY.y[2] <= scene.yaxis.range[1] - 0.05 + 1e-9);
     assert.ok(scene.camera.eye.x > scene.camera.center.x && scene.camera.eye.y > scene.camera.center.y);
+
+    // Dark workbench skin, 3D overlay state, and unified playback controls.
+    assert.equal(get('plot').layout.paper_bgcolor, '#131e21');
+    assert.equal(get('speed-chart-right').layout.paper_bgcolor, '#141e21');
+    assert.equal(get('plot-empty').hidden, true);
+    assert.equal(get('total-time').textContent, '0.067 s');
+    assert.equal(get('prev-frame').disabled, false);
+    assert.equal(get('next-frame').disabled, false);
+    assert.equal(get('play-toggle').disabled, false);
+    assert.equal(get('loop-toggle').disabled, false);
+    listeners.get(get('next-frame')).get('click')();
+    await flush();
+    assert.equal(Number(get('scrub').value), 1);
+    listeners.get(get('prev-frame')).get('click')();
+    await flush();
+    assert.equal(Number(get('scrub').value), 0);
+    listeners.get(get('loop-toggle')).get('click')();
+    assert.equal(get('video').loop, true);
+    assert.equal(get('loop-toggle')['aria-pressed'], 'true');
+    listeners.get(cameraButtons[1]).get('click')();
+    await flush();
+    assert.ok(get('plot').layout.scene.camera.eye.z > get('plot').layout.scene.camera.center.z + 2);
+
+    // Multi-camera mount preserves primary camera label and propagates loop to secondary videos.
+    createdVideos.length = 0;
+    const multiCam = structuredClone(planar);
+    multiCam.videos = [
+        { key: 'observation.images.hand_left_color', label: '左手腕', url: '/api/video/left' },
+        { key: 'observation.images.hand_right_color', label: '右手腕', url: '/api/video/right' },
+    ];
+    await viewer.load(async () => multiCam);
+    await flush();
+    assert.equal(get('video-label-primary').textContent, '左手腕');
+    assert.equal(createdVideos.length, 1);
+    assert.equal(createdVideos[0].loop, true);
+    listeners.get(get('loop-toggle')).get('click')();
+    assert.equal(get('video').loop, false);
+    assert.equal(createdVideos[0].loop, false);
+
+    // Switching from right-arm-only view to a single-arm episode restores visible left arm.
+    listeners.get(armButtons[1]).get('click')();
+    await flush();
+    const singleAgain = structuredClone(actionOnly);
+    await viewer.load(async () => singleAgain);
+    await flush();
+    assert.equal(get('plot').data[3].visible, true);
     console.log('local frames: rotation, seeking, missing poses, overlays, visibility, bounds and reload passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
