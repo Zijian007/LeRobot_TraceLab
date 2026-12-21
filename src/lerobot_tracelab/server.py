@@ -21,7 +21,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
-from fastapi import Body, FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from pydantic import ValidationError
 
@@ -35,6 +35,7 @@ from lerobot_tracelab.datasets import (
     resolve_dataset,
     set_data_root,
     summarize_dataset,
+    task_text_from_row,
 )
 from lerobot_tracelab.profiles import (
     DEFAULT_CONFIG_PATH,
@@ -54,8 +55,6 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 HTML_PATH = STATIC_DIR / "index.html"
 CONFIG_PATH: Path = DEFAULT_CONFIG_PATH
 DEFAULT_PROFILE: str | None = None
-
-_EPISODE_INDEX_RE = re.compile(r"episode_(\d+)\.parquet$")
 
 
 def rotation_to_matrix(values: np.ndarray, representation: str) -> np.ndarray:
@@ -98,49 +97,56 @@ def _default_profile_id(catalog: ProfilesFileConfig) -> str:
     return next(iter(catalog.profiles))
 
 
-def rotation_columns(feature: dict, field: str, xyz_columns: tuple[int, int, int], width: int) -> list[int]:
-    """Identify quaternion columns from feature names."""
-    del field
+def _feature_names(
+    feature: dict,
+    width: int,
+    fallback_names: list[str] | None = None,
+) -> list[str] | None:
     names = feature.get("names")
     if isinstance(names, list) and len(names) == 1 and isinstance(names[0], list):
         names = names[0]
+    if names is None and fallback_names is not None and len(fallback_names) == width:
+        names = list(fallback_names)
     if isinstance(names, list) and len(names) == width and all(isinstance(n, str) for n in names):
-        x, y, z = (names[i] for i in xyz_columns)
-        if x.endswith("x") and [x[:-1] + axis for axis in "xyz"] == [x, y, z]:
-            stem = x[:-1]
-            candidates = [
-                [stem + "q" + axis for axis in "xyzw"],
-                [stem + "quat_" + axis for axis in "xyzw"],
-                [stem + axis for axis in ("i", "j", "k", "w")],
-                [stem + axis for axis in ("wx", "wy", "wz", "w")],
-            ]
-            if stem.endswith("pos_"):
-                candidates.append([stem[:-4] + "quat_" + axis for axis in "xyzw"])
-            for candidate in candidates:
-                if all(names.count(n) == 1 for n in candidate):
-                    return [names.index(n) for n in candidate]
-        raise ValueError("无法从位姿分量名称识别四元数；请将夹爪偏移留空")
-    raise ValueError("缺少可识别的末端姿态列名；请提供 feature.names / pose_names，或将夹爪偏移留空")
+        return names
+    return None
+
+
+def rotation_columns(feature: dict, xyz_columns: tuple[int, int, int], width: int) -> list[int]:
+    """Identify quaternion columns from feature names."""
+    names = _feature_names(feature, width)
+    if names is None:
+        raise ValueError("缺少可识别的末端姿态列名；请提供 feature.names / pose_names，或将夹爪偏移留空")
+    x, y, z = (names[i] for i in xyz_columns)
+    if x.endswith("x") and [x[:-1] + axis for axis in "xyz"] == [x, y, z]:
+        stem = x[:-1]
+        candidates = [
+            [stem + "q" + axis for axis in "xyzw"],
+            [stem + "quat_" + axis for axis in "xyzw"],
+            [stem + axis for axis in ("i", "j", "k", "w")],
+            [stem + axis for axis in ("wx", "wy", "wz", "w")],
+        ]
+        if stem.endswith("pos_"):
+            candidates.append([stem[:-4] + "quat_" + axis for axis in "xyzw"])
+        for candidate in candidates:
+            if all(names.count(n) == 1 for n in candidate):
+                return [names.index(n) for n in candidate]
+    raise ValueError("无法从位姿分量名称识别四元数；请将夹爪偏移留空")
 
 
 def local_axes(
     values: np.ndarray,
     feature: dict,
-    field: str,
     xyz_columns: tuple[int, int, int],
     direction: tuple[float, float, float],
     *,
     fallback_names: list[str] | None = None,
 ) -> list[list[list[float]] | None] | None:
     """Compute local XYZ unit vectors in displayed coordinates; invalid frames stay ``None``."""
-    names = feature.get("names")
-    if isinstance(names, list) and len(names) == 1 and isinstance(names[0], list):
-        names = names[0]
-    if names is None and fallback_names is not None and len(fallback_names) == values.shape[1]:
-        names = list(fallback_names)
+    names = _feature_names(feature, values.shape[1], fallback_names)
     columns = None
     representation = "quaternion"
-    if isinstance(names, list) and len(names) == values.shape[1] and all(isinstance(name, str) for name in names):
+    if names is not None:
         x, y, z = (names[i] for i in xyz_columns)
         if x.endswith("x") and [x[:-1] + axis for axis in "xyz"] == [x, y, z]:
             rotation_names = [x[:-1] + f"rot6d_{i}" for i in range(6)]
@@ -149,7 +155,7 @@ def local_axes(
                 representation = "rot6d"
     if columns is None:
         try:
-            columns = rotation_columns(feature, field, xyz_columns, values.shape[1])
+            columns = rotation_columns(feature, xyz_columns, values.shape[1])
         except ValueError:
             return None
     rotation = values[:, columns]
@@ -187,7 +193,6 @@ def decode_arm_series(
                 continue
             rot = rotation_columns(
                 feature,
-                field,
                 spec.lr_xyz_indices[arm * 3 : arm * 3 + 3],
                 values.shape[1],
             )
@@ -220,10 +225,10 @@ def decode_arm_series(
         "left_grip": left_grip,
         "right_grip": right_grip,
         "left_axes": local_axes(
-            values, feature, field, spec.lr_xyz_indices[:3], spec.lr_xyz_direction[:3], fallback_names=spec.pose_names
+            values, feature, spec.lr_xyz_indices[:3], spec.lr_xyz_direction[:3], fallback_names=spec.pose_names
         ),
         "right_axes": local_axes(
-            values, feature, field, spec.lr_xyz_indices[3:], spec.lr_xyz_direction[3:], fallback_names=spec.pose_names
+            values, feature, spec.lr_xyz_indices[3:], spec.lr_xyz_direction[3:], fallback_names=spec.pose_names
         ),
     }
 
@@ -323,44 +328,15 @@ def delete_episode(
     return result
 
 
-@app.api_route("/api/profile-config", methods=["GET", "POST"])
+@app.get("/api/profile-config")
 def profile_config(
-    request: Request,
     profile: str | None = Query(None, min_length=1, max_length=128),
-    update: dict | None = Body(None),
 ) -> dict:
     catalog = _load_catalog()
     target = profile or _default_profile_id(catalog)
-    if request.method == "GET":
-        if target not in catalog.profiles:
-            raise HTTPException(404, f"未知类别：{target}")
-        return catalog.profiles[target].model_dump()
-    if update is None:
-        raise HTTPException(422, "缺少配置内容")
-    try:
-        validated = ProfileConfig.model_validate(update)
-    except ValidationError as exc:
-        raise HTTPException(422, f"配置错误：{exc}") from exc
-    try:
-        raw = yaml.safe_load(CONFIG_PATH.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raw = {"schema_version": "1", "profiles": {}}
-        raw_profiles = raw.setdefault("profiles", {})
-        entry = validated.model_dump(exclude_defaults=True)
-        for required_key in ("video_key", "arms_key", "lr_xyz_indices", "lr_xyz_direction"):
-            value = getattr(validated, required_key)
-            entry[required_key] = list(value) if isinstance(value, tuple) else value
-        for tuple_key in ("lr_xyz_offset_m", "lr_grip_offset_m", "lr_grip_indices"):
-            if tuple_key in entry and isinstance(entry[tuple_key], tuple):
-                entry[tuple_key] = list(entry[tuple_key])
-        raw_profiles[target] = entry
-        CONFIG_PATH.write_text(
-            yaml.safe_dump(raw, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
-    except (OSError, yaml.YAMLError) as exc:
-        raise HTTPException(500, f"写入配置失败：{exc}") from exc
-    return validated.model_dump()
+    if target not in catalog.profiles:
+        raise HTTPException(404, f"未知类别：{target}")
+    return catalog.profiles[target].model_dump()
 
 
 def dataset_file(path: Path, root: Path) -> Path:
@@ -392,47 +368,40 @@ def format_template(template: str, root: Path, **values: object) -> Path:
         raise HTTPException(422, f"数据集路径模板无法解析：{template}") from exc
 
 
-def find_episode(root: Path, episode_index: int, video_key: str, info: dict) -> tuple[Path, Path]:
-    chunk = episode_index // int(info.get("chunks_size", 1000))
-    if info.get("data_path") and info.get("video_path"):
-        return (
-            format_template(info["data_path"], root, episode_chunk=chunk, chunk_index=chunk, episode_index=episode_index),
-            format_template(
-                info["video_path"],
-                root,
-                episode_chunk=chunk,
-                chunk_index=chunk,
-                episode_index=episode_index,
-                video_key=video_key,
-            ),
-        )
-    stem = f"episode_{episode_index:06d}"
-    return (
-        dataset_file(root / f"data/chunk-{chunk:03d}/{stem}.parquet", root),
-        dataset_file(root / f"videos/chunk-{chunk:03d}/{video_key}/{stem}.mp4", root),
-    )
+def _episode_chunk(episode_index: int, info: dict) -> int:
+    return episode_index // int(info.get("chunks_size", 1000))
 
 
 def find_episode_parquet(root: Path, episode_index: int, info: dict) -> Path:
-    chunk = episode_index // int(info.get("chunks_size", 1000))
+    chunk = _episode_chunk(episode_index, info)
     if info.get("data_path"):
-        return format_template(info["data_path"], root, episode_chunk=chunk, chunk_index=chunk, episode_index=episode_index)
+        return format_template(
+            info["data_path"], root, episode_chunk=chunk, chunk_index=chunk, episode_index=episode_index
+        )
     return dataset_file(root / f"data/chunk-{chunk:03d}/episode_{episode_index:06d}.parquet", root)
 
 
-def find_episode_video(root: Path, episode_index: int, video_key: str, info: dict) -> Path | None:
-    chunk = episode_index // int(info.get("chunks_size", 1000))
+def _require_episode_video(root: Path, episode_index: int, video_key: str, info: dict) -> Path:
+    chunk = _episode_chunk(episode_index, info)
     if info.get("video_path"):
-        try:
-            candidate = root / info["video_path"].format(
-                episode_chunk=chunk, chunk_index=chunk, episode_index=episode_index, video_key=video_key
-            )
-        except (KeyError, ValueError):
-            return None
-    else:
-        candidate = root / f"videos/chunk-{chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4"
+        return format_template(
+            info["video_path"],
+            root,
+            episode_chunk=chunk,
+            chunk_index=chunk,
+            episode_index=episode_index,
+            video_key=video_key,
+        )
+    return dataset_file(root / f"videos/chunk-{chunk:03d}/{video_key}/episode_{episode_index:06d}.mp4", root)
+
+
+def find_episode(root: Path, episode_index: int, video_key: str, info: dict) -> tuple[Path, Path]:
+    return find_episode_parquet(root, episode_index, info), _require_episode_video(root, episode_index, video_key, info)
+
+
+def find_episode_video(root: Path, episode_index: int, video_key: str, info: dict) -> Path | None:
     try:
-        return dataset_file(candidate, root)
+        return _require_episode_video(root, episode_index, video_key, info)
     except HTTPException:
         return None
 
@@ -468,13 +437,9 @@ def episode_task_text(root: Path, episode_index: int) -> str | None:
                 if not text:
                     continue
                 row = json.loads(text)
-                if int(row.get("episode_index", -1)) != episode_index:
+                if not isinstance(row, dict) or int(row.get("episode_index", -1)) != episode_index:
                     continue
-                tasks = row.get("tasks")
-                if isinstance(tasks, list) and tasks:
-                    return str(tasks[0])
-                if isinstance(tasks, str) and tasks:
-                    return tasks
+                return task_text_from_row(row)
     except (OSError, ValueError, TypeError):
         return None
     return None
@@ -606,6 +571,23 @@ def episode(
         primary_series = decode_arm_series(primary_values, spec, primary_feature, primary_field, fps)
         warnings.extend(_missing_axes_warnings(primary_series, prefix="state " if source == "both" else ""))
 
+        action_fields: dict[str, object] = {}
+        if extra_action_field is not None:
+            action_values = _read_matrix(table, extra_action_field)
+            action_feature = _feature_with_layout(features_dict, extra_action_field, layout_names)
+            action_series = decode_arm_series(action_values, spec, action_feature, extra_action_field, fps)
+            warnings.extend(_missing_axes_warnings(action_series, prefix="action "))
+            action_fields = {
+                "left_action": action_series["left"],
+                "right_action": action_series["right"],
+                "left_action_speed": action_series["left_speed"],
+                "right_action_speed": action_series["right_speed"],
+                "left_action_grip": action_series["left_grip"],
+                "right_action_grip": action_series["right_grip"],
+                "left_action_axes": action_series["left_axes"],
+                "right_action_axes": action_series["right_axes"],
+            }
+
         # Include the final frame's 1/fps interval so N uniform frames match N/fps video duration.
         if len(timestamps) > 1 and timestamps[-1] > timestamps[0]:
             duration = float(timestamps[-1] - timestamps[0]) + 1.0 / fps
@@ -613,7 +595,7 @@ def episode(
             duration = len(timestamps) / fps
 
         single_arm = spec.lr_xyz_indices[:3] == spec.lr_xyz_indices[3:]
-        payload: dict[str, object] = {
+        return {
             "profile": profile_name,
             "frame_label": spec.frame_label,
             "pose_source": source,
@@ -635,26 +617,8 @@ def episode(
             ),
             "warnings": warnings,
             **primary_series,
+            **action_fields,
         }
-
-        if extra_action_field is not None:
-            action_values = _read_matrix(table, extra_action_field)
-            action_feature = _feature_with_layout(features_dict, extra_action_field, layout_names)
-            action_series = decode_arm_series(action_values, spec, action_feature, extra_action_field, fps)
-            warnings.extend(_missing_axes_warnings(action_series, prefix="action "))
-            payload.update(
-                {
-                    "left_action": action_series["left"],
-                    "right_action": action_series["right"],
-                    "left_action_speed": action_series["left_speed"],
-                    "right_action_speed": action_series["right_speed"],
-                    "left_action_grip": action_series["left_grip"],
-                    "right_action_grip": action_series["right_grip"],
-                    "left_action_axes": action_series["left_axes"],
-                    "right_action_axes": action_series["right_axes"],
-                }
-            )
-        return payload
     except HTTPException:
         raise
     except (pa.ArrowException, ValueError, OSError) as exc:
@@ -740,15 +704,22 @@ def index() -> HTMLResponse:
     return HTMLResponse(HTML_PATH.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
 
 
-def main() -> None:
-    global CONFIG_PATH, DEFAULT_PROFILE
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="LeRobot TraceLab：同步查看 LeRobot v2.1 轨迹 / 局部坐标轴 / 多路相机 / 速度。")
+    parser.add_argument(
+        "data_root_pos",
+        nargs="?",
+        type=Path,
+        default=None,
+        metavar="DATA_ROOT",
+        help="可选：位置参数指定数据集沙盒根目录（等同于 --data-root）",
+    )
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=9090)
     parser.add_argument(
         "--data-root",
         type=Path,
-        default=DEFAULT_DATA_ROOT,
+        default=None,
         help="数据集沙盒根目录（默认当前目录）；列表 / 加载 / 删除只允许这个树下",
     )
     parser.add_argument(
@@ -762,7 +733,16 @@ def main() -> None:
         default=None,
         help="默认选中的机器人类别（默认取配置文件中的 default_profile）",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.data_root is not None and args.data_root_pos is not None:
+        parser.error("不能同时指定位置参数 DATA_ROOT 和 --data-root")
+    args.data_root = args.data_root or args.data_root_pos or DEFAULT_DATA_ROOT
+    return args
+
+
+def main(argv: list[str] | None = None) -> None:
+    global CONFIG_PATH, DEFAULT_PROFILE
+    args = _parse_args(argv)
     import uvicorn
 
     CONFIG_PATH = args.config.expanduser().resolve()

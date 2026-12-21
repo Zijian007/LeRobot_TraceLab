@@ -38,7 +38,7 @@ def _episode_count(dataset: Path) -> int:
         return 0
 
 
-def _task_text_from_row(row: Mapping[str, Any]) -> str | None:
+def task_text_from_row(row: Mapping[str, Any]) -> str | None:
     tasks = row.get("tasks")
     if isinstance(tasks, list) and tasks:
         text = tasks[0]
@@ -148,7 +148,7 @@ def list_dataset_episodes(dataset: Path) -> list[dict[str, Any]]:
                     {
                         "episode_index": int(raw["episode_index"]),
                         "length": int(length) if isinstance(length, int) else None,
-                        "task": _task_text_from_row(raw),
+                        "task": task_text_from_row(raw),
                         "task_id": raw.get("task_id") if isinstance(raw.get("task_id"), str) else None,
                         "outcome": raw.get("outcome") if isinstance(raw.get("outcome"), str) else None,
                         "source_episode": (

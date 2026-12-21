@@ -110,22 +110,22 @@ def test_degenerate_rotations_are_absent_and_mirrors_follow_display_coordinates(
     values = np.zeros((4, len(g2.pose_names)))
     values[:, 3:9] = [[1, 0, 0, 0, 1, 0], [0] * 6, [1, 0, 0, 2, 0, 0], [np.nan, 0, 0, 0, 1, 0]]
     axes = server.local_axes(
-        values, {}, g2.arms_key, (0, 1, 2), (-1, 1, 1), fallback_names=g2.pose_names
+        values, {}, (0, 1, 2), (-1, 1, 1), fallback_names=g2.pose_names
     )
     assert axes is not None
     np.testing.assert_allclose(axes[0], np.diag([-1, 1, 1]))
     assert axes[1:] == [None, None, None]
-    assert server.local_axes(values, {}, "unknown.pose", (0, 1, 2), (1, 1, 1)) is None
+    assert server.local_axes(values, {}, (0, 1, 2), (1, 1, 1)) is None
 
 
 def test_named_quaternion_axes_and_missing_orientation():
     names = [f"left_{name}" for name in ("x", "y", "z", "qw", "qx", "qy", "qz")]
     values = np.array([[0, 0, 0, np.sqrt(0.5), 0, 0, np.sqrt(0.5)], [0] * 7])
-    axes = server.local_axes(values, {"names": [names]}, "custom.pose", (0, 1, 2), (1, 1, 1))
+    axes = server.local_axes(values, {"names": [names]}, (0, 1, 2), (1, 1, 1))
     assert axes is not None
     np.testing.assert_allclose(axes[0], RZ90.T, atol=1e-14)
     assert axes[1] is None
-    assert server.local_axes(values[:, :3], {"names": names[:3]}, "custom.xyz", (0, 1, 2), (1, 1, 1)) is None
+    assert server.local_axes(values[:, :3], {"names": names[:3]}, (0, 1, 2), (1, 1, 1)) is None
 
 
 def test_local_frame_playback_and_visibility():

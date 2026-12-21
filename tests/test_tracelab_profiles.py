@@ -243,3 +243,18 @@ def test_profiles_api_and_custom_yaml_profile(tmp_path, monkeypatch):
         assert payload["point_label"] == "EE"
         assert payload["left"][0] == [-1.0, -2.0, 3.0]
         assert payload["right"][0] == [-4.0, -5.0, 6.0]
+
+
+def test_cli_accepts_positional_or_flag_data_root_and_rejects_both():
+    from lerobot_tracelab import server
+
+    pos = server._parse_args(["/tmp/datasets", "--port", "9091", "--profile", "g2"])
+    assert pos.data_root == Path("/tmp/datasets")
+    assert pos.port == 9091
+    assert pos.profile == "g2"
+
+    flag = server._parse_args(["--data-root", "/tmp/datasets"])
+    assert flag.data_root == Path("/tmp/datasets")
+
+    with pytest.raises(SystemExit):
+        server._parse_args(["/tmp/a", "--data-root", "/tmp/b"])

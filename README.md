@@ -26,8 +26,6 @@ PYTHONPATH=src python -m lerobot_tracelab --data-root /path/to/datasets --port 9
 tracelab --data-root /path/to/datasets
 ```
 
-也可以直接修改 [run.sh](run.sh) 顶部的 `DATA_ROOT` / `PORT` 等变量后执行 `bash run.sh`。
-
 打开浏览器访问 `http://localhost:9090`，点击「选场景」或填入数据集目录即可查看。
 
 ## 硬删单集 CLI
